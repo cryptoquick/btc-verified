@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: ["master"]
   workflow_dispatch:
+    inputs:
+      fresh_seed:
+        description: >
+          Ignore the Actions cache corpus and start kernel-conformance
+          mutation from an empty corpus.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,7 +43,25 @@ jobs:
         with:
           build: true
           test: true
-          lint: true
+          lint: false
+          use-github-cache: false
+      # one process per module so peak RSS stays under the 16 GB ubuntu-latest limit
+      - name: lake lint
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          for m in \
+            BtcVerified \
+            ModuleAudit \
+            Tests \
+            Kernel.Transaction \
+            KernelTests \
+            Fuzz.Build \
+            Fuzz.Progress \
+            Fuzz.Seeds
+          do
+            lake lint -- "$m"
+          done
       # The module-discipline audit (one type per module; instances live
       # with their type): an environment-introspection executable. Its
       # compile-time library import means `lake exe` rebuilds anything
@@ -56,6 +81,23 @@ jobs:
           path: .lake/build/kernel/abi-test.log
           if-no-files-found: ignore
           retention-days: 7
+      # Lean 4.36.0 ships `lake check`. `--paranoid` also runs the bundled
+      # independent kernels: leanchecker-paranoid, lean4lean, nanoda,
+      # con-leche, and con-ron. bubblewrap (`bwrap`) is required for the
+      # default sandbox. This is not a flake or lakefile pin of lean4checker.
+      # Remote probe on surmount-1 in /tmp/btc-verified-paranoid-probe
+      # (`nix shell nixpkgs#bubblewrap --command lake check --paranoid`)
+      # exited 1 during sandbox dependency resolution:
+      # `could not execute external process 'git'`
+      # `error: external command 'git' exited with code 255`
+      # `error: Child exited with 1`.
+      # No `._native.bv_decide.ax_*` output. Keep the step, do not fail the job.
+      - name: Independent kernel recheck
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          lake check --paranoid
 
   nix-develop:
     name: nix develop
@@ -64,11 +106,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: DeterminateSystems/nix-installer-action@main
       # Persists the Nix store (nixpkgs closure, flake eval) across runs so
-      # `nix-installer-action` and `nix flake check` don't redo the same
-      # evaluation from scratch every time.
+      # `nix-installer-action` and `nix flake check --no-build` don't redo
+      # the same evaluation from scratch every time.
       - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Check flake
-        run: nix flake check
+        run: nix flake check --no-build
       - name: Fetch mathlib cache through dev shell
         run: nix develop -c lake exe cache get
       - name: Build through dev shell
@@ -87,7 +129,10 @@ jobs:
           path: ~/.elan
           key: conformance-elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
       # Core build identities also check tool versions, flags and absolute paths.
-      # Prepared snapshots, run evidence and mutation corpora are not dependency caches.
+      # Prepared snapshots and run evidence are not dependency caches. The
+      # mutation corpus is restored from a separate Actions cache below, not
+      # from the seven-day diagnostic artifacts. `--fresh-seed` skips corpus
+      # restore.
       - uses: actions/cache/restore@v4
         id: core_cache
         with:
@@ -95,15 +140,31 @@ jobs:
             .lake/conformance/sources
             .lake/conformance/builds
           key: conformance-core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Kernel/abi.toml', 'Fuzz/Build.lean', 'flake.nix', 'flake.lock') }}
+      - uses: actions/cache/restore@v4
+        id: fuzz_corpus
+        if: ${{ inputs.fresh_seed != true }}
+        with:
+          path: .lake/conformance/corpus
+          key: conformance-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            conformance-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare the kernel comparison
         run: |
           set -o pipefail
           mkdir -p .lake/conformance
           nix develop -c lake build kernel-conformance 2>&1 | tee .lake/conformance/build.log
       - name: Compare the kernel implementations
+        env:
+          BTC_VERIFIED_FRESH_SEED: ${{ inputs.fresh_seed == true && '1' || '0' }}
+          BTC_VERIFIED_CORPUS_CACHE_HIT: ${{ steps.fuzz_corpus.outputs.cache-hit }}
         run: |
           set -o pipefail
-          nix develop -c lake run kernel-conformance 2>&1 | tee .lake/conformance/run.log
+          extra=()
+          if [[ "${BTC_VERIFIED_FRESH_SEED}" == "1" ]]; then
+            extra+=(--fresh-seed)
+          fi
+          nix develop -c lake run kernel-conformance "${extra[@]}" \
+            2>&1 | tee .lake/conformance/run.log
       # A failed comparison may still leave a validated, reusable Core build.
       # Interrupted fetches/configures never receive the completion marker and
       # therefore cannot poison this immutable-key cache.
@@ -124,6 +185,18 @@ jobs:
             .lake/conformance/sources
             .lake/conformance/builds
           key: ${{ steps.core_cache.outputs.cache-primary-key }}
+      # Only master promotes merged discoveries into the shared corpus cache.
+      # Pull requests restore that cache but do not save it. Distinct keys
+      # keep concurrent successful saves from overwriting one another;
+      # restore uses the newest matching prefix.
+      - uses: actions/cache/save@v4
+        if: >-
+          success() &&
+          github.ref == 'refs/heads/master' &&
+          inputs.fresh_seed != true
+        with:
+          path: .lake/conformance/corpus
+          key: conformance-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

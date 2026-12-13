@@ -33,6 +33,53 @@ lake exe module-audit                       # module discipline: one type per mo
   `Tests/AxiomAudit.lean` is what fails the build on `sorryAx` — keep headline
   theorems registered there.
 
+## Nix checks
+
+`flake.nix` is the first-class interface for the offline Lean package and
+the CI gates. `justfile` is strictly ergonomics: a thin wrapper over
+`flake.nix`. It must not accumulate complex instructions or
+documentation. Recipes are `default`, `check`, `check-local`,
+`check-remote`, and `dev`. Nix is the first-class interface; you do not
+need `just` if you invoke Nix yourself. `path:` copies this working
+tree so untracked flake files still evaluate.
+
+Do not put bash scripts in the flake or in derivations. Never wrap Nix
+helper logic in `pkgs.writeShellApplication`. Checks use the flake's
+from-source `lean4pkg` Lake. Do not use `elan` inside those
+derivations: the Nix sandbox has no network, so `elan` cannot fetch a
+toolchain or Mathlib.
+
+The named gates are `lean4pkg` and `btcVerified`. `btcVerified` is one
+derivation. Its `buildPhase` runs `lake --offline build` for
+`BtcVerified`, `Tests`, `Tests.AxiomAudit`, `ModuleAudit`, `Kernel`,
+`KernelTests`, `Fuzz`, `tests`, `module-audit`, and
+`kernel-conformance-harness` (the `lean_exe` in `lakefile.lean`). Do
+not add the `kernel-conformance` Lake target to that sandbox build:
+that target prepares Bitcoin Core and needs network. Its `checkPhase`
+runs `lake test`, `lake lint`, `lake exe module-audit`, and
+`lake run kernel-check`.
+
+`just check` is optional sugar that runs `nix flake check` with this
+machine's Nix config, which may send builds to a remote builder.
+`just check-local` keeps builds on this machine (`--builders ''`).
+`just check-remote` evaluates locally (`--eval-store auto`) and builds
+`checks.x86_64-linux.lean4pkg` and `checks.x86_64-linux.btcVerified` on
+surmount-1. It is one `nix build --no-link` of those two installables,
+with `--print-build-logs` and `--store` pointing at surmount-1. Against
+that remote store, `nix flake check` evaluated the two named checks and
+printed `running 0 flake checks`, so that command is not a realized
+build. Extra args such as `--max-jobs` and `--cores` pass through to
+Nix. The Operator or a verifier passes at least half of builder
+`nproc` (this builder is 64 cores, so half is 32) and runs the client
+under `nice -n 19` with `NIX_BUILD_CORES` and `CARGO_BUILD_JOBS` set to
+that same half-core count. The recipe does not hardcode 32. It does
+not pass `--all-systems`: `devShells` uses `forAllSystems` including
+Darwin and aarch64, which fails on x86_64-linux surmount-1.
+
+GitHub `nix flake check --no-build` only evaluates the flake, including
+those checks. It does not build `lean4pkg`. GitHub's Lean build stays
+`lake-build` and `nix develop -c lake build`.
+
 ## Architecture
 
 Dependency order, bottom-up:

@@ -106,6 +106,14 @@ theorem foldLevel_length : ∀ xs : List Hash256, (foldLevel xs).length = (xs.le
   | [_] => by simp [foldLevel]
   | _ :: _ :: rest => by simp [foldLevel, foldLevel_length rest]; omega
 
+/-- `(foldLevel xs).length ≤ 2 ^ k` if and only if `xs.length ≤ 2 ^ (k + 1)`. -/
+private theorem foldLevel_length_le_iff {xs : List Hash256} {k : Nat} :
+    (foldLevel xs).length ≤ 2 ^ k ↔ xs.length ≤ 2 ^ (k + 1) := by
+  have hpow : 2 ^ (k + 1) = 2 * 2 ^ k := by
+    rw [Nat.two_pow_succ, Nat.two_mul]
+  rw [foldLevel_length, Nat.div_le_iff_le_mul_add_pred (by decide : 0 < 2), hpow]
+  constructor <;> omega
+
 /-- The merkle root as Bitcoin computes it: fold levels bottom-up until one
 node remains. One deterministic cryptographic operation — canonicality of the
 input is `Canonical`'s concern, decided separately. (Core fuses a duplicate
@@ -128,6 +136,41 @@ theorem foldLevel_append : ∀ (as bs : List Hash256), as.length % 2 = 0 →
     | nil => simp [foldLevel]
     | cons b bs' =>
       simp only [List.cons_append, foldLevel, foldLevel_append rest (b :: bs') hrest]
+
+/-- When the leaf list is at most `2 ^ n` long, the width-`2 ^ (n + 1)` tree
+is a pad of the width-`2 ^ n` tree over the same list. -/
+theorem ofList_succ_eq_pad_of_le {xs : List Hash256} {n : Nat}
+    (h : xs.length ≤ 2 ^ n) :
+    ofList xs (n + 1) = .pad (ofList xs n) := by
+  rw [ofList, if_pos h]
+
+/-- When the leaf list is longer than `2 ^ n`, the width-`2 ^ (n + 1)` tree
+is a node whose children are the width-`2 ^ n` trees over the prefix of
+`2 ^ n` leaves and the remaining suffix. -/
+theorem ofList_succ_eq_node_of_not_le {xs : List Hash256} {n : Nat}
+    (h : ¬ xs.length ≤ 2 ^ n) :
+    ofList xs (n + 1) =
+      .node (ofList (xs.take (2 ^ n)) n) (ofList (xs.drop (2 ^ n)) n) := by
+  rw [ofList, if_neg h]
+
+/-- When the list is at least `2 ^ (n + 1)` long, the first `2 ^ n` nodes of
+a fold level are the fold of the first `2 ^ (n + 1)` leaves, and the rest
+are the fold of the remaining suffix. -/
+theorem foldLevel_take_drop {xs : List Hash256} {n : Nat}
+    (h : 2 ^ (n + 1) ≤ xs.length) :
+    (foldLevel xs).take (2 ^ n) = foldLevel (xs.take (2 ^ (n + 1))) ∧
+      (foldLevel xs).drop (2 ^ n) = foldLevel (xs.drop (2 ^ (n + 1))) := by
+  have htake : (xs.take (2 ^ (n + 1))).length = 2 ^ (n + 1) := by
+    rw [List.length_take, Nat.min_eq_left h]
+  have hsplitFold : foldLevel xs
+      = foldLevel (xs.take (2 ^ (n + 1))) ++
+        foldLevel (xs.drop (2 ^ (n + 1))) := by
+    rw [← foldLevel_append _ _ (by rw [htake, Nat.two_pow_succ]; omega),
+      List.take_append_drop]
+  have hfoldTake : (foldLevel (xs.take (2 ^ (n + 1)))).length = 2 ^ n := by
+    rw [foldLevel_length, htake, Nat.two_pow_succ]; omega
+  exact ⟨by rw [hsplitFold, List.take_left' hfoldTake],
+    by rw [hsplitFold, List.drop_left' hfoldTake]⟩
 
 /-- One spec level absorbs one fold level: the width-`2 ^ (k + 1)` tree over
 `xs` and the width-`2 ^ k` tree over `foldLevel xs` share a root. -/
@@ -152,41 +195,32 @@ theorem ofList_root_foldLevel :
         simp [ofList, foldLevel, Tree.root]
   | succ k ih =>
     intro xs h0 h2
-    have hpow : 2 ^ (k + 2) = 2 ^ (k + 1) + 2 ^ (k + 1) := Nat.two_pow_succ (k + 1)
-    have hpow' : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := Nat.two_pow_succ k
+    have hpow : 2 ^ (k + 2) = 2 ^ (k + 1) + 2 ^ (k + 1) :=
+      Nat.two_pow_succ (k + 1)
     by_cases hsplit : xs.length ≤ 2 ^ (k + 1)
-    · have hfold : (foldLevel xs).length ≤ 2 ^ k := by
-        rw [foldLevel_length]; omega
-      have hL : ofList xs (k + 1 + 1) = .pad (ofList xs (k + 1)) := by
-        rw [ofList, if_pos hsplit]
-      have hR : ofList (foldLevel xs) (k + 1) = .pad (ofList (foldLevel xs) k) := by
-        rw [ofList, if_pos hfold]
-      rw [hL, hR, Tree.root, Tree.root, ih xs h0 hsplit]
-    · have hsplit' : 2 ^ (k + 1) < xs.length := by omega
-      have htake : (xs.take (2 ^ (k + 1))).length = 2 ^ (k + 1) := by
-        rw [List.length_take]; omega
-      have hsplitFold : foldLevel xs = foldLevel (xs.take (2 ^ (k + 1)))
-          ++ foldLevel (xs.drop (2 ^ (k + 1))) := by
-        rw [← foldLevel_append _ _ (by omega), List.take_append_drop]
-      have hfoldTake : (foldLevel (xs.take (2 ^ (k + 1)))).length = 2 ^ k := by
-        rw [foldLevel_length, htake]; omega
-      have hfoldLen : ¬ (foldLevel xs).length ≤ 2 ^ k := by
-        rw [foldLevel_length]; omega
-      have hL : ofList xs (k + 1 + 1)
-          = .node (ofList (xs.take (2 ^ (k + 1))) (k + 1))
-              (ofList (xs.drop (2 ^ (k + 1))) (k + 1)) := by
-        rw [ofList, if_neg (by omega)]
-      have hR : ofList (foldLevel xs) (k + 1)
-          = .node (ofList ((foldLevel xs).take (2 ^ k)) k)
-              (ofList ((foldLevel xs).drop (2 ^ k)) k) := by
-        rw [ofList, if_neg hfoldLen]
-      have htakeF : (foldLevel xs).take (2 ^ k) = foldLevel (xs.take (2 ^ (k + 1))) := by
-        rw [hsplitFold, List.take_left' hfoldTake]
-      have hdropF : (foldLevel xs).drop (2 ^ k) = foldLevel (xs.drop (2 ^ (k + 1))) := by
-        rw [hsplitFold, List.drop_left' hfoldTake]
-      rw [hL, hR, Tree.root, Tree.root, htakeF, hdropF,
-        ih _ (by rw [List.length_take]; omega) (by omega),
-        ih _ (by rw [List.length_drop]; omega) (by rw [List.length_drop]; omega)]
+    · have hfold : (foldLevel xs).length ≤ 2 ^ k :=
+        foldLevel_length_le_iff.mpr hsplit
+      rw [ofList_succ_eq_pad_of_le hsplit, ofList_succ_eq_pad_of_le hfold,
+        Tree.root, Tree.root, ih xs h0 hsplit]
+    · have hsplit' : 2 ^ (k + 1) < xs.length := Nat.not_le.mp hsplit
+      have hsplit_le : 2 ^ (k + 1) ≤ xs.length := Nat.le_of_lt hsplit'
+      have hfoldLen : ¬ (foldLevel xs).length ≤ 2 ^ k :=
+        mt foldLevel_length_le_iff.mp hsplit
+      obtain ⟨htakeF, hdropF⟩ := foldLevel_take_drop (n := k) hsplit_le
+      have htake0 : 0 < (xs.take (2 ^ (k + 1))).length := by
+        rw [List.length_take_of_le hsplit_le]
+        exact Nat.pow_pos (by decide)
+      have htakeLe : (xs.take (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) :=
+        List.length_take_le (2 ^ (k + 1)) xs
+      have hdrop0 : 0 < (xs.drop (2 ^ (k + 1))).length := by
+        rw [List.length_drop]
+        exact Nat.sub_pos_of_lt hsplit'
+      have hdropLe : (xs.drop (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) := by
+        rw [List.length_drop, Nat.sub_le_iff_le_add, ← hpow]
+        exact h2
+      rw [ofList_succ_eq_node_of_not_le hsplit,
+        ofList_succ_eq_node_of_not_le hfoldLen, Tree.root, Tree.root, htakeF,
+        hdropF, ih _ htake0 htakeLe, ih _ hdrop0 hdropLe]
 
 /-- The bottom-up fold computes the structural spec's root. -/
 theorem computeRoot_eq_root : ∀ xs : List Hash256, computeRoot xs = root xs
@@ -344,47 +378,44 @@ private theorem treeMutation_ofList_succ :
         simp [ofList, foldLevel, treeMutation, levelMutation, Tree.root]
   | succ k ih =>
     intro xs h0 h2
-    have hpow' : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := Nat.two_pow_succ k
-    have hpow2 : 2 ^ (k + 1 + 1) = 2 ^ (k + 1) + 2 ^ (k + 1) := Nat.two_pow_succ (k + 1)
+    have hpow : 2 ^ (k + 2) = 2 ^ (k + 1) + 2 ^ (k + 1) :=
+      Nat.two_pow_succ (k + 1)
     by_cases hsplit : xs.length ≤ 2 ^ (k + 1)
-    · have hfold : (foldLevel xs).length ≤ 2 ^ k := by rw [foldLevel_length]; omega
-      have hL : ofList xs (k + 1 + 1) = .pad (ofList xs (k + 1)) := by rw [ofList, if_pos hsplit]
-      have hR : ofList (foldLevel xs) (k + 1) = .pad (ofList (foldLevel xs) k) := by
-        rw [ofList, if_pos hfold]
-      rw [hL, hR, treeMutation, treeMutation, ih xs h0 hsplit]
-    · have hsplit' : 2 ^ (k + 1) < xs.length := by omega
-      have htake : (xs.take (2 ^ (k + 1))).length = 2 ^ (k + 1) := by rw [List.length_take]; omega
-      have hsplitFold : foldLevel xs = foldLevel (xs.take (2 ^ (k + 1)))
-          ++ foldLevel (xs.drop (2 ^ (k + 1))) := by
-        rw [← foldLevel_append _ _ (by omega), List.take_append_drop]
-      have hfoldTake : (foldLevel (xs.take (2 ^ (k + 1)))).length = 2 ^ k := by
-        rw [foldLevel_length, htake]; omega
-      have hfoldLen : ¬ (foldLevel xs).length ≤ 2 ^ k := by rw [foldLevel_length]; omega
-      have hL : ofList xs (k + 1 + 1)
-          = .node (ofList (xs.take (2 ^ (k + 1))) (k + 1))
-              (ofList (xs.drop (2 ^ (k + 1))) (k + 1)) := by
-        rw [ofList, if_neg (by omega)]
-      have hR : ofList (foldLevel xs) (k + 1)
-          = .node (ofList ((foldLevel xs).take (2 ^ k)) k)
-              (ofList ((foldLevel xs).drop (2 ^ k)) k) := by
-        rw [ofList, if_neg hfoldLen]
-      have htakeF : (foldLevel xs).take (2 ^ k) = foldLevel (xs.take (2 ^ (k + 1))) := by
-        rw [hsplitFold, List.take_left' hfoldTake]
-      have hdropF : (foldLevel xs).drop (2 ^ k) = foldLevel (xs.drop (2 ^ (k + 1))) := by
-        rw [hsplitFold, List.drop_left' hfoldTake]
-      have hT0 : 0 < (xs.take (2 ^ (k + 1))).length := by rw [htake]; exact Nat.pow_pos (by decide)
-      have hTle : (xs.take (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) := by rw [htake]
-      have hD0 : 0 < (xs.drop (2 ^ (k + 1))).length := by rw [List.length_drop]; omega
-      have hDle : (xs.drop (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) := by rw [List.length_drop]; omega
+    · have hfold : (foldLevel xs).length ≤ 2 ^ k :=
+        foldLevel_length_le_iff.mpr hsplit
+      rw [ofList_succ_eq_pad_of_le hsplit, ofList_succ_eq_pad_of_le hfold,
+        treeMutation, treeMutation, ih xs h0 hsplit]
+    · have hsplit' : 2 ^ (k + 1) < xs.length := Nat.not_le.mp hsplit
+      have hsplit_le : 2 ^ (k + 1) ≤ xs.length := Nat.le_of_lt hsplit'
+      have hfoldLen : ¬ (foldLevel xs).length ≤ 2 ^ k :=
+        mt foldLevel_length_le_iff.mp hsplit
+      obtain ⟨htakeF, hdropF⟩ := foldLevel_take_drop (n := k) hsplit_le
+      have hT0 : 0 < (xs.take (2 ^ (k + 1))).length := by
+        rw [List.length_take_of_le hsplit_le]
+        exact Nat.pow_pos (by decide)
+      have hTle : (xs.take (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) :=
+        List.length_take_le (2 ^ (k + 1)) xs
+      have hD0 : 0 < (xs.drop (2 ^ (k + 1))).length := by
+        rw [List.length_drop]
+        exact Nat.sub_pos_of_lt hsplit'
+      have hDle : (xs.drop (2 ^ (k + 1))).length ≤ 2 ^ (k + 1) := by
+        rw [List.length_drop, Nat.sub_le_iff_le_add, ← hpow]
+        exact h2
+      have htakeEven : (xs.take (2 ^ (k + 1))).length % 2 = 0 := by
+        rw [List.length_take_of_le hsplit_le, Nat.two_pow_succ]
+        omega
       have hlm : levelMutation xs
-          = (levelMutation (xs.take (2 ^ (k + 1))) || levelMutation (xs.drop (2 ^ (k + 1)))) := by
+          = (levelMutation (xs.take (2 ^ (k + 1))) ||
+            levelMutation (xs.drop (2 ^ (k + 1)))) := by
         conv_lhs => rw [← List.take_append_drop (2 ^ (k + 1)) xs]
-        exact levelMutation_append _ _ (by omega)
+        exact levelMutation_append _ _ htakeEven
       have hLr := ofList_root_foldLevel k (xs.take (2 ^ (k + 1))) hT0 hTle
       have hRr := ofList_root_foldLevel k (xs.drop (2 ^ (k + 1))) hD0 hDle
       have hLm := ih (xs.take (2 ^ (k + 1))) hT0 hTle
       have hRm := ih (xs.drop (2 ^ (k + 1))) hD0 hDle
-      rw [hL, hR, treeMutation, treeMutation, htakeF, hdropF, hLr, hRr, hLm, hRm, hlm]
+      rw [ofList_succ_eq_node_of_not_le hsplit,
+        ofList_succ_eq_node_of_not_le hfoldLen, treeMutation, treeMutation,
+        htakeF, hdropF, hLr, hRr, hLm, hRm, hlm]
       ac_rfl
 
 /-- Core's mutation flag, computed over the list, equals the same duplicate check

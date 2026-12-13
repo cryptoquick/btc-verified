@@ -9,6 +9,7 @@ The current campaign exercises transaction operations.
 ```sh
 nix develop -c lake build kernel-conformance
 nix develop -c lake run kernel-conformance
+nix develop -c lake run kernel-conformance --fresh-seed
 ```
 
 The build command fetches the required caches, builds the pinned Core and current
@@ -44,12 +45,17 @@ the minimum of Lean's bundled native libraries. Native objects previously built
 for a newer macOS target need rebuilding; the Lean proof cache remains reusable.
 Core's kernel build continues to target the host macOS version.
 
-Execution replays eight small inputs and three large boundaries, runs a fresh
-libFuzzer corpus with `campaign.toml`'s seed and limits, then checks the detector
-with a deliberately injected disagreement. An ordinary run must succeed; the
-injected child must fail specifically on the changed verdict, save the complete
-input and both observations, and reproduce with injection enabled but not without
-it. An arbitrary crash cannot satisfy this negative control.
+Execution replays eight small inputs and three large boundaries, restores the
+shared mutation corpus unless `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED` is
+set, mutates with `campaign.toml`'s seed and limits, then checks the detector
+with a deliberately injected disagreement. After a successful campaign that
+did not use a fresh seed, the harness merges useful discoveries back into
+`.lake/conformance/corpus` and keeps a path-sorted prefix of at most 256
+files and 1 MiB. `--fresh-seed` / `BTC_VERIFIED_FRESH_SEED=1` starts empty
+and does not write that shared directory. An ordinary run must succeed; the
+injected child must fail specifically on the changed verdict, save the
+complete input and both observations, and reproduce with injection enabled
+but not without it. An arbitrary crash cannot satisfy this negative control.
 
 The same C `observe` routine calls each library through its own function table,
 typed from the unmodified upstream header. The libraries are loaded locally,
@@ -57,6 +63,11 @@ before libFuzzer initializes coverage; all nine entry points must be distinct.
 Handles never cross providers and libraries remain loaded until process exit.
 No C++ or Python source is added; Core and libFuzzer retain their own C++ runtime
 dependencies.
+
+Each harness spawn passes libFuzzer flags and positional corpus or input paths
+first, then `-ignore_remaining_args=1`, then `--core=`, `--verified=`, and
+`--artifacts=`. `--inject-mismatch` appears only in that driver section of the
+mismatch-detector children.
 
 We compare create acceptance, serialization status and canonical bytes, the
 context-free check verdict, and validation mode/result. Before each observed
@@ -68,11 +79,34 @@ fails the check as an API disagreement, not automatically as a consensus
 disagreement.
 
 `Seeds.lean` reuses external golden bytes for legacy and witness transactions,
-alongside malformed inputs and an empty transaction that parses but fails checking.
-Its three plain wire constructions are exactly 999,999, 1,000,000, and 1,000,001
-stripped bytes. These replay separately: the 4,096-byte mutation cap is a campaign
-budget, not a claim about valid transaction sizes. The seed corpus is regenerated
-for each run; prior discoveries cannot silently change a seeded campaign.
+alongside malformed inputs and an empty transaction that parses but fails
+checking.
+Its three plain wire constructions are exactly 999,999, 1,000,000, and
+1,000,001 stripped bytes. These replay separately: the 4,096-byte mutation
+cap is a campaign budget, not a claim about valid transaction sizes. Fixed
+seeds and those size boundaries are regenerated for each run. They are not
+the mutation corpus: prior discoveries live in `.lake/conformance/corpus`
+and are restored unless `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED=1` starts
+empty and does not write the shared directory. A missing shared directory
+is a restore fallback only.
+
+## Mutation corpus
+
+Default campaigns copy `.lake/conformance/corpus` into the run directory,
+replay those files, then mutate from that copy. After a successful campaign
+the current harness merges and minimizes retained units back into the
+shared directory (`-merge=1`), then keeps a path-sorted prefix of at most
+256 files and 1 MiB. `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED=1` starts
+empty and does not promote into that shared directory. A missing shared
+directory is a restore fallback only; it is not created by a fresh seed.
+The restored snapshot is hashed into `report.json` and copied under the
+run directory so later corpus edits do not rewrite that run's evidence.
+
+CI restores the shared corpus from the GitHub Actions cache, not from the
+seven-day diagnostic artifacts. `workflow_dispatch` can set `fresh_seed` to
+skip restore. Only successful runs on `master` save the merged corpus back
+to that cache. Pull requests restore it but do not promote. Concurrent
+saves use distinct cache keys; restore uses the newest matching prefix.
 
 ## Reading or reproducing a result
 

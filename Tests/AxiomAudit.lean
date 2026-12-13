@@ -38,6 +38,26 @@ def isBvDecideCertificate (ax : Name) : Bool :=
   | .str (.str (.str _ "_native") "bv_decide") s => s.startsWith "ax_"
   | _ => false
 
+/-! ## Trusted code base
+
+  What this check does not discharge. The audit does not prove Lean's
+  logic consistent, the kernel sound, native evaluation faithful, or
+  compiled binaries correct. Remaining assumptions
+  ([Lean FAQ, TCB](https://lean-lang.org/faq/#tcb), accessed: 2026-12-12):
+
+  * **logic:** Calculus of Inductive Constructions, plus the three
+    standard axioms named above.
+  * **kernel:** the Lean kernel that accepts proof terms. Independent
+    rechecking is a separate CI job, not this file.
+  * **native eval:** `bv_decide` certificates (the `_native.bv_decide.ax_*`
+    axioms accepted above) and compiled evaluation of `Decidable`
+    instances (`decide +native` and similar) extend trust to the Lean
+    compiler and `@[implemented_by]` replacements.
+  * **C boundary:** the Lean runtime (C++), code generation, and any
+    linked C, including `Kernel/`'s handwritten adapter. A native
+    binary trusts that stack.
+-/
+
 /-- Fail elaboration if the named constant depends on any axiom outside
 `allowedAxioms` (plus `bv_decide` certificates) — in particular on `sorryAx`. -/
 elab "#assert_axioms " id:ident : command => do
@@ -89,7 +109,6 @@ elab "#assert_axioms " id:ident : command => do
 #assert_axioms BtcVerified.Serialize.instCodecUInt16
 #assert_axioms BtcVerified.Serialize.instCodecUInt32
 #assert_axioms BtcVerified.Serialize.instCodecUInt64
-#assert_axioms BtcVerified.Serialize.instCodecBitVec256
 #assert_axioms BtcVerified.Serialize.instCodecBytes
 #assert_axioms BtcVerified.Bytes.val_reverse
 #assert_axioms BtcVerified.Bytes.reverse_reverse
@@ -264,7 +283,6 @@ elab "#assert_axioms " id:ident : command => do
 #assert_axioms BtcVerified.Packed.instPackedCodecUInt16
 #assert_axioms BtcVerified.Packed.instPackedCodecUInt32
 #assert_axioms BtcVerified.Packed.instPackedCodecUInt64
-#assert_axioms BtcVerified.Packed.instPackedCodecBitVec256
 #assert_axioms BtcVerified.Packed.instPackedCodecBytes
 #assert_axioms BtcVerified.Packed.abstractParse_readCompactSize
 #assert_axioms BtcVerified.Packed.toList_pushCompactSize

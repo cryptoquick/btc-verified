@@ -19,7 +19,8 @@ SHA-256; its `exports` array enumerates the nine public functions:
 The prefixes above apply to every listed suffix. All other functions are
 absent, not stubs: a caller using an unsupported symbol must fail to link.
 Field, witness, and txid operations exist on the Lean side but are not yet
-exposed through this C library. This is not a complete libbitcoinkernel replacement.
+exposed through this C library (see [Witnesses](#witnesses)). This is not a
+complete libbitcoinkernel replacement.
 
 Each public function in [`bitcoinkernel.c`](bitcoinkernel.c) reproduces its full
 documentation from the [pinned upstream header](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/kernel/bitcoinkernel.h),
@@ -196,5 +197,99 @@ expectation it contributes. It does not exercise large container/size boundaries
 No Core checkout, native build, or differential campaign is required for these
 Lean checks. Native building is an explicit `kernel` target. Differential
 comparison with Core is a subsequent increment; the larger reference
-implementation remains in PR #56. Module
-organization and deeper witness semantics are tracked in #59 and #60.
+implementation remains in PR #56. Module organization is tracked in #59.
+Witness snapshot semantics are documented in [Witnesses](#witnesses).
+
+## Witnesses
+
+`Kernel.witnesses` snapshots the three-level witness model as
+`Array (Array ByteArray)`: one inner array per input, in input order; each
+inner array is that input's stack items; each `ByteArray` is one item's
+bytes. The specification types are `WitnessStack` and `SegwitInput`; see
+[`BtcVerified/Transaction/README.md`](../BtcVerified/Transaction/README.md).
+
+This matches Core's `CScriptWitness.stack`
+(`std::vector<std::vector<unsigned char>>`) on each `CTxIn::scriptWitness`
+([`script.h`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/script.h),
+[`transaction.h`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/primitives/transaction.h)
+at pin `fc6923cec5b440b611700f6629d8c6a61c6f11bd`; accessed: 2026-12-12).
+
+### Constructor cases
+
+- `Tx.legacy`: `Array.replicate n #[]` for `n` inputs. There is no witness
+  region on the wire. The snapshot still has one empty stack per input, so
+  accessors stay input-aligned.
+- `Tx.empty`: `#[]`. Zero inputs, zero stacks.
+- `Tx.segwit`: map each `SegwitInput`'s `witness` to `Array ByteArray` in
+  input order.
+
+`witnesses_size_eq_inputs_size` is the input-alignment invariant: the outer
+array length equals `tx.body.inputs.val.length`. `witnesses_toList` says the
+nested byte lists equal the specification stacks, including empty stacks and
+empty items.
+
+An empty inner array is an empty stack. An inner array whose only element is
+`ByteArray.empty` is a stack of one empty item. Those are different values.
+A consumer of `Kernel.witnesses` cannot recover whether the transaction used
+BIP 144 marker/flag; that is the `Tx` constructor. After a successful decode,
+a `.segwit` value has at least one non-empty stack, so the snapshot of a
+decoded SegWit transaction is never all empty stacks.
+
+### What the items mean (execution, not this checker)
+
+The snapshot does not tag item roles. Interpretation is
+witness-version-specific and needs the spent output:
+
+- P2WPKH (version 0, 20-byte program): the stack must be exactly two items,
+  signature then public key. Both become the initial script stack; BIP 143
+  supplies the signature digest
+  ([BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki),
+  [BIP 143](https://github.com/bitcoin/bips/blob/master/bip-0143.mediawiki);
+  accessed: 2026-12-12). Native spends have an empty `scriptSig`; P2SH-wrapped
+  spends push the redeemScript in `scriptSig`. The first SegWit spend in
+  block 481824
+  (`c586389e5e4b3acb9d6c8be1c19ae8ab2795397633176f5a6442a261bbdefc3a`) is
+  that P2SH-P2WPKH form: two witness items (72-byte DER signature, 33-byte
+  compressed public key) in `Tests/GoldenVectors.lean`.
+- P2WSH (version 0, 32-byte program): the last item is the serialized
+  `witnessScript`; SHA-256 of that script must match the program; the
+  preceding items are the initial stack for that script (BIP 141).
+- Taproot (version 1, 32-byte output key,
+  [BIP 341](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki);
+  accessed: 2026-12-12). If there are at least two items and the last item
+  starts with `0x50` (`ANNEX_TAG` in pinned `script.h`), that last item is
+  the annex and is not a script-stack input. After stripping an annex, one
+  remaining item is a key-path spend (the signature). More than one remaining
+  item is a script-path spend: the last is the control block (33 + 32m bytes:
+  leaf version and parity, internal key, Merkle path), the second-to-last is
+  the tapscript, and the items before that are the tapscript's initial stack.
+
+The SegWit activation coinbase in `KernelTests.lean` has one input whose
+stack is one 32-zero-byte item: BIP 141's witness reserved value, not a
+P2WPKH stack.
+
+### Serialization versus the transaction-local checker
+
+[BIP 144](https://github.com/bitcoin/bips/blob/master/bip-0144.mediawiki)
+(accessed: 2026-12-12) is the peer serialization: marker, flag, implied stack
+count equal to the input count, empty stacks as `0x00`. BIP 141, BIP 143, and
+BIP 341 are consensus execution. `Kernel.decode` accepts or rejects bytes
+under the packed codec plus the CompactSize container guard
+(`compactSizeCompatible` bounds witness stack counts and item lengths).
+`Kernel.check` is `Tx.WellFormed` or `Tx.CoinbaseWellFormed`: nonempty lists,
+distinct outpoints, value and stripped-size bounds, coinbase scriptSig size.
+It does not run `ScriptCheck`, does not verify signatures, and does not
+interpret witness programs, annexes, or control blocks.
+
+### Future C surface
+
+Field, witness, and txid operations exist on the Lean side and are not yet
+`btck_*` exports. A bitcoinkernel-compatible witness accessor should expose
+this same `Kernel.witnesses` snapshot: one stack per input, empty stacks and
+empty items preserved, no extra tagging of annex or control-block roles.
+That is an exposure of the current accessor, not a change to it.
+
+The snapshot type does not hide the empty-stack versus empty-item
+distinction. It also does not type item roles; those belong with script
+validation, which this checker does not claim. No Kernel API change is
+required for this documentation.

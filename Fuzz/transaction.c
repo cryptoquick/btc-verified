@@ -72,21 +72,20 @@ static struct provider load_provider(const char* path)
     return api;
 }
 
+/* argv stays intact so libFuzzer can forward -ignore_remaining_args=1
+ * and these flags to -merge_inner=1.
+ */
 int LLVMFuzzerInitialize(int* argc, char*** argv)
 {
     const char* core_path = NULL;
     const char* verified_path = NULL;
-    int kept = 1;
     for (int i = 1; i < *argc; ++i) {
         const char* argument = (*argv)[i];
         if (strncmp(argument, "--core=", 7) == 0) core_path = argument + 7;
         else if (strncmp(argument, "--verified=", 11) == 0) verified_path = argument + 11;
         else if (strncmp(argument, "--artifacts=", 12) == 0) artifact_directory = argument + 12;
         else if (strcmp(argument, "--inject-mismatch") == 0) inject_mismatch = 1;
-        else (*argv)[kept++] = (*argv)[i];
     }
-    (*argv)[kept] = NULL;
-    *argc = kept;
     if (!core_path || !*core_path || !verified_path || !*verified_path ||
         !artifact_directory || !*artifact_directory)
         infrastructure("require --core=PATH --verified=PATH --artifacts=DIR");

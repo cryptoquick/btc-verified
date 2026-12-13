@@ -65,8 +65,8 @@ Checked claims:
   step with `Codec.ofEquiv`.
 - `abstractParse_readBitVecLE` / `toList_pushBitVecLE`: the packed little-endian
   forms agree with the spec construction, giving the fixed-width integers'
-  packed codecs — `UInt8`–`UInt64` by transport, `BitVec 256` as the
-  primitive at width 32.
+  packed codecs — `UInt8`–`UInt64` by transport; `Hash256` is serialized as
+  32 raw digest bytes rather than a `BitVec 256`.
 - `PackedCodec.toList_encode` / `PackedCodec.abstractParse_decode_toByteArray`:
   over whole byte arrays, a packed codec produces, accepts, and leaves exactly
   what the spec codec does.

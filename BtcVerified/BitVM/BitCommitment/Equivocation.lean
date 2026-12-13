@@ -3,10 +3,27 @@ import BtcVerified.BitVM.BitCommitment.Collision
 /-!
   # Equivocation and the binding spine
 
-  Equivocation is one commitment with two valid openings to distinct bits. This
-  module closes the proof spine: an equivocation yields a collision witness, so
-  collision resistance forbids equivocation, and non-equivocation makes the
-  commitments binding.
+  Equivocation in this leaf is one digest with two valid openings to
+  distinct bits. This module closes the proof spine: that equivocation
+  yields a collision witness, so collision resistance forbids it, and
+  non-equivocation makes these single-digest commitments binding.
+
+  The BitVM paper, section 3, uses the same word for a different
+  event: revealing both preimages of a hash-pair `(H(s0), H(s1))`.
+  That disclosure is punishment evidence and need not be a collision.
+  `Equivocation.toCollision` is correct for this single-digest model
+  only.
+
+  Checked claims:
+
+  * `equivocation_refutes_collision_resistance`: an equivocation of this
+    scheme is a collision witness.
+  * `CollisionResistance.nonEquivocation`: collision resistance implies
+    this scheme admits no equivocation.
+  * `NonEquivocation.binding`: non-equivocation implies two valid
+    openings of one digest reveal the same bit.
+  * `CollisionResistance.binding`: collision resistance makes this
+    single-digest commitment binding.
 -/
 
 namespace BtcVerified.BitVM.BitCommitment
@@ -44,8 +61,9 @@ def Collision.ofEquivocation
     Collision hash :=
   equivocation.toCollision
 
-/-- Any equivocation refutes collision resistance, because the equivocation can
-be converted into a concrete collision. -/
+/-- Any equivocation of this single-digest scheme refutes collision resistance
+of the bundled hash, because the equivocation can be converted into a concrete
+collision. -/
 theorem equivocation_refutes_collision_resistance
     (hash : Bit → Nonce → Digest)
     (equivocation : Equivocation hash) :
@@ -58,8 +76,9 @@ theorem equivocation_refutes_collision_resistance
 equivocation witnesses. -/
 def NonEquivocation (hash : Bit → Nonce → Digest) : Prop := Equivocation hash → False
 
-/-- Collision resistance gives non-equivocation: an equivocation witness would
-produce the collision witness that collision resistance rules out. -/
+/-- Collision resistance of the bundled hash gives non-equivocation of this
+single-digest scheme: an equivocation witness would produce the collision
+witness that collision resistance rules out. -/
 theorem CollisionResistance.nonEquivocation
     {hash : Bit → Nonce → Digest}
     (resistance : CollisionResistance hash) :
@@ -68,8 +87,8 @@ theorem CollisionResistance.nonEquivocation
   apply resistance
   exact equivocation.toCollision
 
-/-- If equivocation is impossible, then two valid openings for the same commitment
-must reveal the same bit. -/
+/-- If equivocation of this single-digest scheme is impossible, then two valid
+openings for the same commitment must reveal the same bit. -/
 theorem NonEquivocation.binding
     {hash : Bit → Nonce → Digest}
     (hashForbidsEquivocation : NonEquivocation hash) :
@@ -82,7 +101,8 @@ theorem NonEquivocation.binding
     constructor
     exact same_bits
 
-/-- Collision resistance makes the induced commitments binding.
+/-- Collision resistance of the bundled hash makes these single-digest
+commitments binding.
 
 Collision resistance gives non-equivocation, and non-equivocation rules out
 pairs of valid openings that reveal different bits. -/

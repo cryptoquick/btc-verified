@@ -40,6 +40,63 @@ Why it matters: consensus validity, proof of work, and fork choice presuppose
 an actual representation of the substructures that carry their invariants.
 This fixes that vocabulary as the base of the stack.
 
+## Witness model
+
+Witness data is three nested collections, not a single blob:
+
+1. One stack per transaction input, in input order.
+2. An ordered list of items in that stack.
+3. The raw bytes of each item.
+
+`WitnessStack` is `CountedList (CountedList UInt8)`: a CompactSize item
+count, then each item as a CompactSize length plus bytes
+([BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki),
+[BIP 144](https://github.com/bitcoin/bips/blob/master/bip-0144.mediawiki);
+accessed: 2026-12-12). `SegwitInput` pairs a `TxIn` with that stack, so
+one-witness-per-input is the type. BIP 144 lists all inputs, then all
+outputs, then one stack per input; `decodeTx` zips those stacks onto the
+inputs and `encodeTx` unzips them.
+
+Core stores the same nesting as `CScriptWitness.stack`
+(`std::vector<std::vector<unsigned char>>`) on each
+[`CTxIn::scriptWitness`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/primitives/transaction.h)
+([`script.h` at the same pin](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/script.h);
+accessed: 2026-12-12).
+
+### Empty stacks versus empty items
+
+An empty stack (`[]`, one wire byte `0x00`) is not a stack whose only item
+is the empty byte string (`[ [] ]`, wire `0x01 0x00`). Core treats a witness
+as null when the stack has no items: `CScriptWitness::IsNull` is
+`stack.empty()`, and `HasWitness` is true when any input's stack is
+non-empty. `WitnessStack.NonEmpty` is `wit.val ≠ []`; an empty item still
+makes the stack non-empty. BIP 144 requires the old serialization when
+every stack is empty, so `Tx.segwit` carries a proof that at least one stack
+is `NonEmpty`. A marker/flag encoding whose stacks are all empty is rejected
+(`superfluousWitnessHex` in `Tests/GoldenVectors.lean`).
+
+### Mixed inputs and absent witness regions
+
+`Tx.legacy` has no witness region: every input's stack is empty. `Tx.empty`
+has no inputs and therefore no stacks. A SegWit transaction may mix
+witnessed and non-witnessed inputs. BIP 141 requires a non-witness-program
+input to have an empty witness field (`0x00`); another input in the same
+transaction can carry items, and the codec still emits marker/flag because
+some stack is non-empty.
+
+### Serialization versus execution
+
+Witness items are opaque byte strings. "Witness data is NOT script"
+(BIP 141). Tokenization and script execution are not part of
+deserialization. P2WPKH, P2WSH, and Taproot assign roles to those bytes
+only after the spent output's witness program is known
+([BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki),
+[BIP 143](https://github.com/bitcoin/bips/blob/master/bip-0143.mediawiki),
+[BIP 341](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki);
+accessed: 2026-12-12). This directory's codecs and ids do not validate
+scripts. The kernel snapshot `Kernel.witnesses` is documented in
+[`Kernel/README.md`](../../Kernel/README.md).
+
 ## The codecs
 
 `Codec` instances for every transaction substructure, bottom-up: `OutPoint`,

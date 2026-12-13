@@ -5,15 +5,31 @@ import Fuzz.Seeds
 /-!
   # Bounded public-ABI kernel conformance
 
-  Prepare reusable binaries separately from replaying inputs and mutating a fresh
-  corpus. Check the disagreement detector is live. Reports survive failed phases.
-  This is bounded experimental evidence, not a theorem or a replacement for Lean-side proofs.
+  Prepare reusable binaries separately from replaying inputs. Mutation starts
+  from `.lake/conformance/corpus` when that shared directory exists; a missing
+  directory is an explicit fresh-seed fallback. `--fresh-seed` or
+  `BTC_VERIFIED_FRESH_SEED` starts empty instead and does not write the
+  shared directory. After a successful campaign that is not a fresh seed,
+  the harness merges and minimizes discoveries back into the shared corpus,
+  then keeps a path-sorted prefix within 256 files and 1 MiB.
+  Check the disagreement detector is live. Reports survive failed phases.
+  This is bounded experimental evidence, not a theorem or a replacement for
+  Lean-side proofs.
 -/
 
 open System Lean Lake Conformance
 
 /-- Command to prepare a complete harness before starting a campaign. -/
 private def buildCommand := "nix develop -c lake build kernel-conformance"
+
+/-- Command-line usage for a campaign or replay against a prepared build. -/
+private def runUsage :=
+  "Usage: lake run kernel-conformance [--build-id ID] [--fresh-seed] \
+    [--replay INPUT]"
+
+/-- Shared mutation corpus restored across runs and by the Actions cache. -/
+private def sharedCorpusDir (root : FilePath) : FilePath :=
+  root / ".lake/conformance/corpus"
 
 /-- Flush progress immediately, including when output is redirected to a file. -/
 private def announce (message : String) : IO Unit := do
@@ -38,6 +54,57 @@ private def campaign : IO (Array (String × Nat)) := do
 private def files (directory : FilePath) : IO (Array String) := do
   let entries ← directory.readDir
   return (entries.map fun entry => entry.path.toString).qsort (· < ·)
+
+/-- Regular files in a directory, in deterministic path order. -/
+private def regularFiles (directory : FilePath) : IO (Array FilePath) := do
+  unless ← directory.pathExists do return #[]
+  let entries ← directory.readDir
+  let mut out : Array FilePath := #[]
+  for entry in entries do
+    unless ← entry.path.isDir do
+      out := out.push entry.path
+  return out.qsort (fun a b => a.toString < b.toString)
+
+/-- Base name of a regular file, which a directory entry always has. -/
+private def baseName (path : FilePath) : IO String := do
+  let some name := path.fileName
+    | throw <| IO.userError s!"Corpus file has no name: {path}"
+  return name
+
+/-- Copy each regular file into `destination`, preserving base names. -/
+private def copyCorpusFiles (source destination : FilePath) : IO Nat := do
+  IO.FS.createDirAll destination
+  let paths ← regularFiles source
+  for path in paths do
+    copyFile path (destination / (← baseName path))
+  return paths.size
+
+/-- Hash every regular file so a later corpus edit cannot rewrite this run. -/
+private def corpusIdentity (logs : FilePath) (directory : FilePath) : IO Json := do
+  let paths ← regularFiles directory
+  let mut total : Nat := 0
+  let mut named : Array (String × Json) := #[]
+  for path in paths do
+    let bytes ← IO.FS.readBinFile path
+    total := total + bytes.size
+    let name ← baseName path
+    let hash ← digest logs s!"corpus-{name}" path
+    named := named.push (name, toJson hash)
+  return Json.mkObj [
+    ("fileCount", toJson paths.size),
+    ("totalBytes", toJson total),
+    ("files", Json.mkObj named.toList)]
+
+/-- Campaign integer named `key`, or `fallback` when the table omitted it. -/
+private def campaignNat (limits : Array (String × Nat)) (key : String)
+    (fallback : Nat) : Nat :=
+  (limits.find? (·.1 == key)).map (·.2) |>.getD fallback
+
+/-- Cap on promoted corpus files after merge. -/
+private def maxSharedCorpusFiles : Nat := 256
+
+/-- Cap on promoted corpus bytes after merge. -/
+private def maxSharedCorpusBytes : Nat := 1048576
 
 /-- Read libFuzzer's executed-unit count from its final statistics. -/
 private def executedCount (output : String) : Option Nat := do
@@ -172,8 +239,36 @@ private def manifestField [FromJson α] (manifest : Json) (key : String) : IO α
     | throw <| IO.userError s!"Invalid prepared-build field: {key}. Run: {buildCommand}"
   return value
 
-/-- Resolve an existing build selection and an optional single-input replay. -/
-private def runArguments (args : List String) : IO (String × Option FilePath) := do
+/-- Parse `--fresh-seed` and `--replay INPUT` from remaining arguments. -/
+private def parseRunFlags (args : List String) : IO (Bool × Option FilePath) := do
+  let mut rest := args
+  let mut fresh := false
+  let mut replay : Option FilePath := none
+  while !rest.isEmpty do
+    match rest with
+    | "--fresh-seed" :: more =>
+      if fresh then throw <| IO.userError runUsage
+      fresh := true
+      rest := more
+    | "--replay" :: path :: more =>
+      unless replay.isNone do throw <| IO.userError runUsage
+      replay := some (← IO.FS.realPath path)
+      rest := more
+    | "--replay" :: [] => throw <| IO.userError runUsage
+    | _ => throw <| IO.userError runUsage
+  return (fresh, replay)
+
+/-- True when `BTC_VERIFIED_FRESH_SEED` is 1, true, or yes. -/
+private def envFreshSeed : IO Bool := do
+  match (← IO.getEnv "BTC_VERIFIED_FRESH_SEED") with
+  | none => return false
+  | some value =>
+    let normalized := value.trimAscii.toString.toLower
+    return normalized == "1" || normalized == "true" || normalized == "yes"
+
+/-- Resolve build selection, fresh-seed, and an optional single-input replay. -/
+private def runArguments (args : List String) :
+    IO (String × Bool × Option FilePath) := do
   let (buildId, rest) ← match args with
     | "--build-id" :: id :: rest => pure (id, rest)
     | _ => do
@@ -182,12 +277,8 @@ private def runArguments (args : List String) : IO (String × Option FilePath) :
         throw <| IO.userError s!"No prepared conformance build. Run: {buildCommand}"
       pure ((← IO.FS.readFile current).trimAscii.toString, args)
   unless buildId.toNat?.isSome do throw <| IO.userError "Invalid conformance build ID"
-  let replay ← match rest with
-    | [] => pure none
-    | ["--replay", path] => pure (some (← IO.FS.realPath path))
-    | _ => throw <| IO.userError "Usage: lake run kernel-conformance \
-        [--build-id ID] [--replay INPUT]"
-  return (buildId, replay)
+  let (cliFresh, replay) ← parseRunFlags rest
+  return (buildId, cliFresh || (← envFreshSeed), replay)
 
 /-- Record source state with distinct names for build inputs and the run workspace. -/
 private def recordWorkspace (context : RunContext) (fieldPrefix : String) : IO Unit := do
@@ -364,14 +455,25 @@ private def replayFlags (limits : Array (String × Nat)) : Array String :=
   (limits.filter fun p => p.1 != "runs" && p.1 != "max_len").map
     (fun (key, value) => s!"-{key}={value}") |>.append #["-runs=1", "-max_len=0"]
 
-/-- Select both providers and request libFuzzer's final statistics. -/
-private def providerArguments (harness : Harness) : Array String :=
-  #[s!"--core={harness.core}", s!"--verified={harness.verified}", "-print_final_stats=1"]
+/-- libFuzzer flags that precede corpus and input paths, including extra
+campaign, replay, or merge options. -/
+private def fuzzerFlags (artifactPrefix : FilePath) (extra : Array String := #[]) :
+    Array String :=
+  #["-print_final_stats=1", s!"-artifact_prefix={artifactPrefix}/"] ++ extra
 
-/-- Add ordinary failure-artifact paths to the provider arguments. -/
-private def normalArguments (context : RunContext) (harness : Harness) : Array String :=
-  providerArguments harness ++ #[s!"--artifacts={context.failures}",
-    s!"-artifact_prefix={context.failures}/"]
+/-- Driver flags after `-ignore_remaining_args=1`, with `--inject-mismatch` only
+when requested. -/
+private def driverFlags (harness : Harness) (artifacts : FilePath)
+    (injectMismatch := false) : Array String :=
+  #[s!"--core={harness.core}", s!"--verified={harness.verified}",
+    s!"--artifacts={artifacts}"] ++
+    if injectMismatch then #["--inject-mismatch"] else #[]
+
+/-- libFuzzer flags and corpus or input paths, then `-ignore_remaining_args=1`,
+then driver flags. -/
+private def harnessArguments (fuzzerFlags inputs driverFlags : Array String) :
+    Array String :=
+  fuzzerFlags ++ inputs ++ #["-ignore_remaining_args=1"] ++ driverFlags
 
 /-- Re-run one archived input without mutation or the campaign's size cap. -/
 private def replaySavedInput (context : RunContext) (harness : Harness)
@@ -381,7 +483,8 @@ private def replaySavedInput (context : RunContext) (harness : Harness)
   IO.FS.writeBinFile archived (← IO.FS.readBinFile input)
   context.recordReplay "replay.input"
   discard <| checked context.logs "replay" harness.binary.toString
-    (normalArguments context harness ++ replayFlags limits ++ #[archived.toString])
+    (harnessArguments (fuzzerFlags context.failures (replayFlags limits))
+      #[archived.toString] (driverFlags harness context.failures))
 
 /-- Replay small transaction fixtures and large size boundaries before mutation. -/
 private def replayRegressions (context : RunContext) (harness : Harness)
@@ -390,11 +493,13 @@ private def replayRegressions (context : RunContext) (harness : Harness)
   let large ← files (context.directory / "large")
   context.beginStage s!"Replaying {small.size} transaction fixtures \
     and {large.size} size-boundary inputs"
-  let arguments := normalArguments context harness ++ replayFlags limits
+  let extra := replayFlags limits
+  let fuzzer := fuzzerFlags context.failures extra
+  let driver := driverFlags harness context.failures
   discard <| checked context.logs "small-replay" harness.binary.toString
-    (arguments ++ small)
+    (harnessArguments fuzzer small driver)
   discard <| checked context.logs "large-replay" harness.binary.toString
-    (arguments ++ large)
+    (harnessArguments fuzzer large driver)
   let count := small.size + large.size
   context.record "regressionInputs" (toJson count)
   announce s!"  Passed: both implementations agreed on all {count} regression inputs."
@@ -411,7 +516,8 @@ private def liveProgress (target : Nat) : IO (String → IO Unit) := do
       announce s!"  {message}"
       lastUpdate.set (some now)
 
-/-- Mutate a fresh corpus and require feedback from the driver and both providers. -/
+/-- Mutate the campaign corpus and require feedback from the driver and both
+providers. -/
 private def runMutationCampaign (context : RunContext) (harness : Harness)
     (limits : Array (String × Nat)) (seeds corpus : FilePath) : IO Nat := do
   let target := (limits.find? (·.1 == "runs")).map (·.2) |>.getD 0
@@ -422,7 +528,8 @@ private def runMutationCampaign (context : RunContext) (harness : Harness)
   announce "  Corpus is the retained set of useful inputs; executions can repeat inputs."
   let progress ← liveProgress target
   let fuzz ← run context.logs "campaign" harness.binary.toString
-    (normalArguments context harness ++ mutationFlags limits ++ #[corpus.toString, seeds.toString])
+    (harnessArguments (fuzzerFlags context.failures (mutationFlags limits))
+      #[corpus.toString, seeds.toString] (driverFlags harness context.failures))
     (onStderrLine := some progress)
   let count := executedCount fuzz.stderr
   context.record "executedUnits" (toJson count)
@@ -443,40 +550,168 @@ private def verifyMismatchDetector (context : RunContext) (harness : Harness)
   let reproduced := context.directory / "negative-replay"
   IO.FS.createDirAll negative
   IO.FS.createDirAll reproduced
-  let providers := providerArguments harness
   let replay := replayFlags limits
-  let injected := providers ++ replay ++ #["--inject-mismatch",
-    s!"--artifacts={negative}", s!"-artifact_prefix={negative}/",
-    (seeds / "legacy-payment").toString]
-  requireMismatch (← run context.logs "negative" harness.binary.toString injected) negative fixture
+  let injected := harnessArguments (fuzzerFlags negative replay)
+    #[(seeds / "legacy-payment").toString]
+    (driverFlags harness negative (injectMismatch := true))
+  requireMismatch (← run context.logs "negative" harness.binary.toString injected)
+    negative fixture
   let saved := negative / "mismatch.input"
   discard <| checked context.logs "negative-clean-replay" harness.binary.toString
-    (normalArguments context harness ++ replay ++ #[saved.toString])
+    (harnessArguments (fuzzerFlags context.failures replay)
+      #[saved.toString] (driverFlags harness context.failures))
   requireMismatch (← run context.logs "negative-injected-replay" harness.binary.toString
-    (providers ++ replay ++ #["--inject-mismatch", s!"--artifacts={reproduced}",
-      s!"-artifact_prefix={reproduced}/", saved.toString])) reproduced fixture
+    (harnessArguments (fuzzerFlags reproduced replay)
+      #[saved.toString]
+      (driverFlags harness reproduced (injectMismatch := true)))) reproduced fixture
   context.record "negativeControl" (toJson "baseline agreed; injected mismatch saved; \
     clean and injected replay verified")
   announce "  Passed: an intentional disagreement was caught, saved, and reproduced; \
     clean replay agreed."
 
+/-- Restore the shared corpus into this run, or start empty. -/
+private def restoreSharedCorpus (context : RunContext) (freshSeed : Bool) :
+    IO (FilePath × FilePath) := do
+  let shared := sharedCorpusDir context.root
+  let corpus := context.directory / "corpus"
+  let snapshot := context.directory / "corpus-restored"
+  IO.FS.createDirAll corpus
+  IO.FS.createDirAll snapshot
+  let mut mode := "fresh-seed"
+  if !freshSeed then
+    let restored ← copyCorpusFiles shared snapshot
+    discard <| copyCorpusFiles snapshot corpus
+    mode := if restored > 0 then "restored" else "fresh-seed-fallback"
+  context.record "freshSeed" (toJson freshSeed)
+  context.record "corpusMode" (toJson mode)
+  context.record "sharedCorpus" (toJson shared.toString)
+  match (← IO.getEnv "BTC_VERIFIED_CORPUS_CACHE_HIT") with
+  | some value => context.record "corpusCacheHit" (toJson value)
+  | none => pure ()
+  let identity ← corpusIdentity context.logs snapshot
+  context.record "corpusRestored" identity
+  IO.FS.writeFile (context.directory / "corpus-restored.json") identity.pretty
+  announce s!"  Mutation corpus: {mode}."
+  return (shared, corpus)
+
+/-- Replay restored corpus files so a prior discovery is exercised before
+mutation. -/
+private def replayRestoredCorpus (context : RunContext) (harness : Harness)
+    (limits : Array (String × Nat)) (snapshot : FilePath) : IO Nat := do
+  let restored ← files snapshot
+  if restored.isEmpty then return 0
+  context.beginStage s!"Replaying {restored.size} restored corpus inputs"
+  discard <| checked context.logs "corpus-replay" harness.binary.toString
+    (harnessArguments (fuzzerFlags context.failures (replayFlags limits))
+      restored (driverFlags harness context.failures))
+  context.record "restoredCorpusReplay" (toJson restored.size)
+  announce s!"  Passed: both implementations agreed on all {restored.size} \
+    restored corpus inputs."
+  return restored.size
+
+/-- Keep the path-sorted prefix of regular files in `directory` that fits
+both shared-corpus caps, and delete the remaining files. Returns the kept
+file count and total bytes. -/
+private def enforceSharedCorpusCaps (directory : FilePath) :
+    IO (Nat × Nat) := do
+  unless ← directory.pathExists do return (0, 0)
+  let paths ← regularFiles directory
+  let mut kept : Nat := 0
+  let mut total : Nat := 0
+  let mut dropping : Bool := false
+  for path in paths do
+    if dropping then
+      IO.FS.removeFile path
+    else
+      let size := (← IO.FS.readBinFile path).size
+      if kept < maxSharedCorpusFiles &&
+          total + size <= maxSharedCorpusBytes then
+        kept := kept + 1
+        total := total + size
+      else
+        dropping := true
+        IO.FS.removeFile path
+  return (kept, total)
+
+/-- Record promoted shared-corpus file count, byte total, and both caps. -/
+private def recordSharedCorpusSize (context : RunContext)
+    (fileCount totalBytes : Nat) : IO Unit := do
+  context.record "sharedCorpusFileCount" (toJson fileCount)
+  context.record "sharedCorpusBytes" (toJson totalBytes)
+  context.record "sharedCorpusBounded"
+    (toJson (fileCount <= maxSharedCorpusFiles &&
+      totalBytes <= maxSharedCorpusBytes))
+
+/-- Merge this run's retained units into the shared corpus with the current
+harness, then keep a path-sorted prefix within both size caps. -/
+private def persistSharedCorpus (context : RunContext) (harness : Harness)
+    (limits : Array (String × Nat)) (shared runCorpus : FilePath) :
+    IO Unit := do
+  context.beginStage "Merging useful discoveries into the shared corpus"
+  IO.FS.createDirAll shared
+  let mergeDir := context.directory / "corpus-merge"
+  if ← mergeDir.pathExists then IO.FS.removeDirAll mergeDir
+  IO.FS.createDirAll mergeDir
+  let runFiles ← regularFiles runCorpus
+  let sharedFiles ← regularFiles shared
+  if runFiles.isEmpty && sharedFiles.isEmpty then
+    let (fileCount, totalBytes) ← enforceSharedCorpusCaps shared
+    context.record "corpusPromoted" (toJson false)
+    recordSharedCorpusSize context fileCount totalBytes
+    return ()
+  let mut sources : Array String := #[]
+  if !runFiles.isEmpty then sources := sources.push runCorpus.toString
+  if !sharedFiles.isEmpty then sources := sources.push shared.toString
+  let timeout := campaignNat limits "timeout" 10
+  let rss := campaignNat limits "rss_limit_mb" 2048
+  let maxLen := campaignNat limits "max_len" 4096
+  discard <| checked context.logs "corpus-merge" harness.binary.toString
+    (harnessArguments
+      (fuzzerFlags context.failures
+        #["-merge=1", s!"-timeout={timeout}", s!"-rss_limit_mb={rss}",
+          s!"-max_len={maxLen}"])
+      (#[mergeDir.toString] ++ sources)
+      (driverFlags harness context.failures))
+  let previous := FilePath.mk (shared.toString ++ ".prev")
+  if ← previous.pathExists then IO.FS.removeDirAll previous
+  if ← shared.pathExists then IO.FS.rename shared previous
+  IO.FS.rename mergeDir shared
+  if ← previous.pathExists then IO.FS.removeDirAll previous
+  let (fileCount, totalBytes) ← enforceSharedCorpusCaps shared
+  let identity ← corpusIdentity context.logs shared
+  context.record "corpusPromoted" (toJson true)
+  context.record "sharedCorpusAfter" identity
+  recordSharedCorpusSize context fileCount totalBytes
+  IO.FS.writeFile (context.directory / "corpus-shared.json") identity.pretty
+  announce s!"  Shared corpus now has {fileCount} minimized inputs \
+    ({totalBytes} bytes)."
+
 /-- Run deterministic regressions, bounded mutation, and the detector control. -/
 private def runCampaign (context : RunContext) (harness : Harness)
-    (limits : Array (String × Nat)) : IO String := do
-  context.beginStage "Preparing transaction fixtures and a fresh corpus"
+    (limits : Array (String × Nat)) (freshSeed : Bool) : IO String := do
+  context.beginStage (if freshSeed
+    then "Preparing transaction fixtures and a fresh corpus"
+    else "Preparing transaction fixtures and the shared mutation corpus")
   generateSeeds context.directory
   let seeds := context.directory / "seeds"
-  let corpus := context.directory / "corpus"
-  IO.FS.createDirAll corpus
+  let (shared, corpus) ← restoreSharedCorpus context freshSeed
+  let snapshot := context.directory / "corpus-restored"
   let regressions ← replayRegressions context harness limits seeds
+  let restored ← replayRestoredCorpus context harness limits snapshot
   let executions ← runMutationCampaign context harness limits seeds corpus
   verifyMismatchDetector context harness limits seeds
-  return s!"No differences found in {executions} fuzz executions \
-    and {regressions} regression inputs.\n\
+  if freshSeed then
+    context.record "corpusPromoted" (toJson false)
+    announce "  Fresh seed: did not write the shared corpus directory."
+  else
+    persistSharedCorpus context harness limits shared corpus
+  return s!"No differences found in {executions} fuzz executions, \
+    {regressions} regression inputs, and {restored} restored corpus inputs.\n\
     Mismatch detector checks passed."
 
 /-- Execute the requested campaign or replay with durable status updates. -/
-private def execute (context : RunContext) (replay : Option FilePath) : IO Unit := do
+private def execute (context : RunContext) (replay : Option FilePath)
+    (freshSeed : Bool) : IO Unit := do
   context.save "loading"
   let harness ← loadPrepared context
   context.beginStage "Preparing run details"
@@ -486,22 +721,28 @@ private def execute (context : RunContext) (replay : Option FilePath) : IO Unit 
     | some input => do
       replaySavedInput context harness limits input
       pure "Both implementations agreed on the saved input."
-    | none => runCampaign context harness limits
+    | none => runCampaign context harness limits freshSeed
   context.save "passed"
   announce s!"\nPASS: {summary}"
 
 /-- Prepare reusable binaries, or run a campaign or replay against a saved build. -/
 def main (args : List String) : IO UInt32 := do
-  let (context, replay) ← if args == ["--build-only"] then
-    pure (← RunContext.create, none)
-  else
-    let (buildId, replay) ← runArguments args
-    pure (← RunContext.create (some buildId), replay)
-  announce (if args == ["--build-only"] then "Preparing kernel conformance"
-    else "Kernel conformance: btc-verified vs Bitcoin Core")
+  if args == ["--build-only"] then
+    let context ← RunContext.create
+    announce "Preparing kernel conformance"
+    announce s!"Logs: {context.logs}"
+    let result ← try
+      prepare context
+      pure 0
+    catch error => context.fail error
+    announce s!"Report: {context.directory / "report.json"}"
+    return result
+  let (buildId, freshSeed, replay) ← runArguments args
+  let context ← RunContext.create (some buildId)
+  announce "Kernel conformance: btc-verified vs Bitcoin Core"
   announce s!"Logs: {context.logs}"
   let result ← try
-    if args == ["--build-only"] then prepare context else execute context replay
+    execute context replay freshSeed
     pure 0
   catch error => context.fail error
   announce s!"Report: {context.directory / "report.json"}"

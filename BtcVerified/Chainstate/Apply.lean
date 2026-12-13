@@ -15,13 +15,19 @@ import BtcVerified.Chainstate.UtxoSet
 
   The split of responsibilities is deliberate on both axes. `spends` and
   `creates` are functions of the transaction *alone* — what it consumes and
-  what it brings into existence — while `Provenance` is context the
-  transaction cannot know (coinbase-ness is positional, a property of
-  sitting first in a block), so the caller supplies it to `apply`, the one
-  place transaction meets context, where it is stamped onto every created
-  coin. And the action is over `TxBody`, not `Tx`: witnesses never touch
-  the UTXO set — they exist only for script verification, which enters
-  later as a guard parameter.
+  what it brings into existence. Creation height is context the transaction
+  cannot know. Coinbase classification is intrinsic: `Tx.Coinbase` holds of
+  a transaction with exactly one null-outpoint input, matching Core's
+  [`IsCoinBase`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/primitives/transaction.h#L341-L344).
+  Placement (the first transaction in a block is the coinbase; later
+  transactions are not) is a valid-block check, not something this action
+  invents. The caller still supplies `Provenance` to `apply`, the one place
+  transaction meets context, where it is stamped onto every created coin.
+  That caller-supplied flag is an architectural choice of the guard-free
+  API: an arbitrary Boolean is unconstrained. A flag populated from a
+  validated block agrees with `Tx.Coinbase`. And the action is over
+  `TxBody`, not `Tx`: witnesses never touch the UTXO set — they exist only
+  for script verification, which enters later as a guard parameter.
 
   One width wrinkle, inherited from the wire: `OutPoint.vout` is a
   `UInt32`, while a `CountedList` structurally admits up to `2⁶⁴ − 1`
@@ -66,7 +72,8 @@ def TxBody.creates (body : TxBody) : List (OutPoint × TxOut) :=
 /-- The uniform action of a transaction on the UTXO set: erase what it
 spends, then insert what it creates, each created output stamped with the
 supplied provenance. Total and guard-free — validity lives in the consensus
-layer above. -/
+layer above. The provenance `coinbase` flag is caller-supplied; this
+function does not infer `Tx.Coinbase` from the body or from position. -/
 def UtxoSet.apply (utxos : UtxoSet) (provenance : Provenance) (body : TxBody) : UtxoSet :=
   (utxos.spend body.spends).create
     (body.creates.map fun entry => (entry.1, ⟨entry.2, provenance⟩))

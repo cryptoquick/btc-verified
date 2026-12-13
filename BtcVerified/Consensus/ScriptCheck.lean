@@ -12,15 +12,41 @@ import BtcVerified.Chainstate.Coin
   The judgment sees all the coins the transaction spends (in input order),
   the index of the input under judgment, and the spending transaction. The
   coin list is that wide because Core's BIP341 path precomputes every spent
-  output's amount and script ([Bitcoin Core v28.0, `interpreter.cpp` lines
-  1398–1445](https://github.com/bitcoin/bitcoin/blob/v28.0/src/script/interpreter.cpp#L1398-L1445)),
-  so a taproot-capable judgment needs them all. Narrower judgments — Core's
-  legacy signature-hash branch reads no coin data, while its BIP143 branch
-  serializes only the current input's amount ([`interpreter.cpp` lines
-  1568–1607](https://github.com/bitcoin/bitcoin/blob/v28.0/src/script/interpreter.cpp#L1568-L1607))
-  — are stated at their natural scope and embedded here by the widening
-  combinators, with the `Tx` argument last so widening is argument-prepending,
-  never reshuffling.
+  output's amount and script ([`PrecomputedTransactionData::Init` in
+  pinned Core `src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L1412-L1461)
+  (accessed: 2026-12-12)), so a taproot-capable judgment needs them all.
+
+  Ordinary script verification also needs spent-output data. Core's script
+  verifier always evaluates the spent output's `scriptPubKey`
+  ([`VerifyScript` in pinned Core `src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L2012-L2040)
+  (accessed: 2026-12-12)). Core's signature-hash serializer stores
+  `scriptCode` and writes it for the signed input
+  ([`CTransactionSignatureSerializer` in pinned Core
+  `src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L1263-L1322)
+  (accessed: 2026-12-12)). For a bare legacy spend such as P2PKH, that
+  script is the spent output's scriptPubKey after the applicable
+  scriptCode transformations. P2SH uses the redeem script from the
+  spending input for signature hashing, but verification still executes
+  the spent locking script. Legacy hashing omits the spent amount; it
+  does not omit the spent script.
+
+  BIP143 still serializes `scriptCode` and additionally serializes the
+  current input's amount ([`SignatureHash` witness-v0 branch in pinned
+  Core `src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L1633-L1670)
+  (accessed: 2026-12-12)). Ordinary legacy and BIP143 script judgments
+  therefore inspect the spent coin: the script, and for BIP143 also the
+  amount. `ofPerInput` widens those per-input coin reads. `ofCoinFree`
+  widens only coin-independent predicates — test oracles and similar
+  judgments that never inspect a spent coin. It is not a model of
+  ordinary script verification: `ofCoinFree f coins i tx` is `f i tx`,
+  so it cannot distinguish two coin lists that differ only in the spent
+  script. A future concrete verifier must not go through `ofCoinFree`
+  unless the predicate is independently coin-independent or the script
+  context is supplied some other way.
+
+  Narrower judgments are stated at their natural scope and embedded here
+  by the widening combinators, with the `Tx` argument last so widening is
+  argument-prepending, never reshuffling.
 
   This module ships the type and the combinators only; no formal script
   judgment exists yet. A zipper or other focus-by-construction interface is
@@ -38,18 +64,20 @@ transaction, decide whether that input satisfies the script of the output it
 spends. -/
 abbrev ScriptCheck := List Coin → Nat → Tx → Bool
 
-/-- Widen a judgment that never reads the spent coins (a legacy signature
-hash reads no coin data; [Bitcoin Core v28.0, `interpreter.cpp` lines
-1568–1620](https://github.com/bitcoin/bitcoin/blob/v28.0/src/script/interpreter.cpp#L1568-L1620))
-by prepending the dropped argument. -/
+/-- Widen a coin-independent judgment (a test oracle, or any predicate
+that never inspects spent coins) by prepending the dropped coin-list
+argument. Ordinary legacy and BIP143 script checks are not
+coin-independent: they need the spent script, and BIP143 also needs the
+spent amount. -/
 def ScriptCheck.ofCoinFree (f : Nat → Tx → Bool) : ScriptCheck :=
   fun _ => f
 
-/-- Widen a judgment that reads only its own input's coin (BIP143 commits to
-the input's own amount alone; [Bitcoin Core v28.0, `interpreter.cpp` lines
-1595–1607](https://github.com/bitcoin/bitcoin/blob/v28.0/src/script/interpreter.cpp#L1595-L1607))
-by selecting coin `i` from the list; an input whose coin is missing fails the
-judgment. -/
+/-- Widen a judgment that reads only its own input's coin by selecting coin
+`i` from the list; an input whose coin is missing fails the judgment.
+Ordinary legacy script checks need that coin's script; BIP143 needs the
+script and the amount ([`SignatureHash` in pinned Core
+`src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L1633-L1670)
+(accessed: 2026-12-12)). -/
 def ScriptCheck.ofPerInput (f : Coin → Nat → Tx → Bool) : ScriptCheck :=
   fun coins i tx => ((coins[i]?).map fun coin => f coin i tx).getD false
 
