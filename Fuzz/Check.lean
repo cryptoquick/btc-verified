@@ -455,14 +455,25 @@ private def replayFlags (limits : Array (String × Nat)) : Array String :=
   (limits.filter fun p => p.1 != "runs" && p.1 != "max_len").map
     (fun (key, value) => s!"-{key}={value}") |>.append #["-runs=1", "-max_len=0"]
 
-/-- Select both providers and request libFuzzer's final statistics. -/
-private def providerArguments (harness : Harness) : Array String :=
-  #[s!"--core={harness.core}", s!"--verified={harness.verified}", "-print_final_stats=1"]
+/-- libFuzzer flags that precede corpus and input paths, including extra
+campaign, replay, or merge options. -/
+private def fuzzerFlags (artifactPrefix : FilePath) (extra : Array String := #[]) :
+    Array String :=
+  #["-print_final_stats=1", s!"-artifact_prefix={artifactPrefix}/"] ++ extra
 
-/-- Add ordinary failure-artifact paths to the provider arguments. -/
-private def normalArguments (context : RunContext) (harness : Harness) : Array String :=
-  providerArguments harness ++ #[s!"--artifacts={context.failures}",
-    s!"-artifact_prefix={context.failures}/"]
+/-- Driver flags after `-ignore_remaining_args=1`, with `--inject-mismatch` only
+when requested. -/
+private def driverFlags (harness : Harness) (artifacts : FilePath)
+    (injectMismatch := false) : Array String :=
+  #[s!"--core={harness.core}", s!"--verified={harness.verified}",
+    s!"--artifacts={artifacts}"] ++
+    if injectMismatch then #["--inject-mismatch"] else #[]
+
+/-- libFuzzer flags and corpus or input paths, then `-ignore_remaining_args=1`,
+then driver flags. -/
+private def harnessArguments (fuzzerFlags inputs driverFlags : Array String) :
+    Array String :=
+  fuzzerFlags ++ inputs ++ #["-ignore_remaining_args=1"] ++ driverFlags
 
 /-- Re-run one archived input without mutation or the campaign's size cap. -/
 private def replaySavedInput (context : RunContext) (harness : Harness)
@@ -472,7 +483,8 @@ private def replaySavedInput (context : RunContext) (harness : Harness)
   IO.FS.writeBinFile archived (← IO.FS.readBinFile input)
   context.recordReplay "replay.input"
   discard <| checked context.logs "replay" harness.binary.toString
-    (normalArguments context harness ++ replayFlags limits ++ #[archived.toString])
+    (harnessArguments (fuzzerFlags context.failures (replayFlags limits))
+      #[archived.toString] (driverFlags harness context.failures))
 
 /-- Replay small transaction fixtures and large size boundaries before mutation. -/
 private def replayRegressions (context : RunContext) (harness : Harness)
@@ -481,11 +493,13 @@ private def replayRegressions (context : RunContext) (harness : Harness)
   let large ← files (context.directory / "large")
   context.beginStage s!"Replaying {small.size} transaction fixtures \
     and {large.size} size-boundary inputs"
-  let arguments := normalArguments context harness ++ replayFlags limits
+  let extra := replayFlags limits
+  let fuzzer := fuzzerFlags context.failures extra
+  let driver := driverFlags harness context.failures
   discard <| checked context.logs "small-replay" harness.binary.toString
-    (arguments ++ small)
+    (harnessArguments fuzzer small driver)
   discard <| checked context.logs "large-replay" harness.binary.toString
-    (arguments ++ large)
+    (harnessArguments fuzzer large driver)
   let count := small.size + large.size
   context.record "regressionInputs" (toJson count)
   announce s!"  Passed: both implementations agreed on all {count} regression inputs."
@@ -514,7 +528,8 @@ private def runMutationCampaign (context : RunContext) (harness : Harness)
   announce "  Corpus is the retained set of useful inputs; executions can repeat inputs."
   let progress ← liveProgress target
   let fuzz ← run context.logs "campaign" harness.binary.toString
-    (normalArguments context harness ++ mutationFlags limits ++ #[corpus.toString, seeds.toString])
+    (harnessArguments (fuzzerFlags context.failures (mutationFlags limits))
+      #[corpus.toString, seeds.toString] (driverFlags harness context.failures))
     (onStderrLine := some progress)
   let count := executedCount fuzz.stderr
   context.record "executedUnits" (toJson count)
@@ -535,18 +550,20 @@ private def verifyMismatchDetector (context : RunContext) (harness : Harness)
   let reproduced := context.directory / "negative-replay"
   IO.FS.createDirAll negative
   IO.FS.createDirAll reproduced
-  let providers := providerArguments harness
   let replay := replayFlags limits
-  let injected := providers ++ replay ++ #["--inject-mismatch",
-    s!"--artifacts={negative}", s!"-artifact_prefix={negative}/",
-    (seeds / "legacy-payment").toString]
-  requireMismatch (← run context.logs "negative" harness.binary.toString injected) negative fixture
+  let injected := harnessArguments (fuzzerFlags negative replay)
+    #[(seeds / "legacy-payment").toString]
+    (driverFlags harness negative (injectMismatch := true))
+  requireMismatch (← run context.logs "negative" harness.binary.toString injected)
+    negative fixture
   let saved := negative / "mismatch.input"
   discard <| checked context.logs "negative-clean-replay" harness.binary.toString
-    (normalArguments context harness ++ replay ++ #[saved.toString])
+    (harnessArguments (fuzzerFlags context.failures replay)
+      #[saved.toString] (driverFlags harness context.failures))
   requireMismatch (← run context.logs "negative-injected-replay" harness.binary.toString
-    (providers ++ replay ++ #["--inject-mismatch", s!"--artifacts={reproduced}",
-      s!"-artifact_prefix={reproduced}/", saved.toString])) reproduced fixture
+    (harnessArguments (fuzzerFlags reproduced replay)
+      #[saved.toString]
+      (driverFlags harness reproduced (injectMismatch := true)))) reproduced fixture
   context.record "negativeControl" (toJson "baseline agreed; injected mismatch saved; \
     clean and injected replay verified")
   announce "  Passed: an intentional disagreement was caught, saved, and reproduced; \
@@ -585,7 +602,8 @@ private def replayRestoredCorpus (context : RunContext) (harness : Harness)
   if restored.isEmpty then return 0
   context.beginStage s!"Replaying {restored.size} restored corpus inputs"
   discard <| checked context.logs "corpus-replay" harness.binary.toString
-    (normalArguments context harness ++ replayFlags limits ++ restored)
+    (harnessArguments (fuzzerFlags context.failures (replayFlags limits))
+      restored (driverFlags harness context.failures))
   context.record "restoredCorpusReplay" (toJson restored.size)
   announce s!"  Passed: both implementations agreed on all {restored.size} \
     restored corpus inputs."
@@ -648,9 +666,12 @@ private def persistSharedCorpus (context : RunContext) (harness : Harness)
   let rss := campaignNat limits "rss_limit_mb" 2048
   let maxLen := campaignNat limits "max_len" 4096
   discard <| checked context.logs "corpus-merge" harness.binary.toString
-    (providerArguments harness ++
-      #["-merge=1", s!"-timeout={timeout}", s!"-rss_limit_mb={rss}",
-        s!"-max_len={maxLen}", mergeDir.toString] ++ sources)
+    (harnessArguments
+      (fuzzerFlags context.failures
+        #["-merge=1", s!"-timeout={timeout}", s!"-rss_limit_mb={rss}",
+          s!"-max_len={maxLen}"])
+      (#[mergeDir.toString] ++ sources)
+      (driverFlags harness context.failures))
   let previous := FilePath.mk (shared.toString ++ ".prev")
   if ← previous.pathExists then IO.FS.removeDirAll previous
   if ← shared.pathExists then IO.FS.rename shared previous

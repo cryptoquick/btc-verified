@@ -64,6 +64,11 @@ Handles never cross providers and libraries remain loaded until process exit.
 No C++ or Python source is added; Core and libFuzzer retain their own C++ runtime
 dependencies.
 
+Each harness spawn passes libFuzzer flags and positional corpus or input paths
+first, then `-ignore_remaining_args=1`, then `--core=`, `--verified=`, and
+`--artifacts=`. `--inject-mismatch` appears only in that driver section of the
+mismatch-detector children.
+
 We compare create acceptance, serialization status and canonical bytes, the
 context-free check verdict, and validation mode/result. Before each observed
 check, the same state is primed with a known-invalid empty transaction; this
