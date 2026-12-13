@@ -8,8 +8,10 @@ import Fuzz.Seeds
   Prepare reusable binaries separately from replaying inputs. Mutation starts
   from `.lake/conformance/corpus` when that shared directory exists; a missing
   directory is an explicit fresh-seed fallback. `--fresh-seed` or
-  `BTC_VERIFIED_FRESH_SEED` starts empty instead. After a successful campaign
-  the harness merges and minimizes discoveries back into the shared corpus.
+  `BTC_VERIFIED_FRESH_SEED` starts empty instead and does not write the
+  shared directory. After a successful campaign that is not a fresh seed,
+  the harness merges and minimizes discoveries back into the shared corpus,
+  then keeps a path-sorted prefix within 256 files and 1 MiB.
   Check the disagreement detector is live. Reports survive failed phases.
   This is bounded experimental evidence, not a theorem or a replacement for
   Lean-side proofs.
@@ -63,12 +65,18 @@ private def regularFiles (directory : FilePath) : IO (Array FilePath) := do
       out := out.push entry.path
   return out.qsort (fun a b => a.toString < b.toString)
 
+/-- Base name of a regular file, which a directory entry always has. -/
+private def baseName (path : FilePath) : IO String := do
+  let some name := path.fileName
+    | throw <| IO.userError s!"Corpus file has no name: {path}"
+  return name
+
 /-- Copy each regular file into `destination`, preserving base names. -/
 private def copyCorpusFiles (source destination : FilePath) : IO Nat := do
   IO.FS.createDirAll destination
   let paths ← regularFiles source
   for path in paths do
-    copyFile path (destination / path.fileName)
+    copyFile path (destination / (← baseName path))
   return paths.size
 
 /-- Hash every regular file so a later corpus edit cannot rewrite this run. -/
@@ -79,8 +87,9 @@ private def corpusIdentity (logs : FilePath) (directory : FilePath) : IO Json :=
   for path in paths do
     let bytes ← IO.FS.readBinFile path
     total := total + bytes.size
-    let hash ← digest logs s!"corpus-{path.fileName}" path
-    named := named.push (path.fileName, toJson hash)
+    let name ← baseName path
+    let hash ← digest logs s!"corpus-{name}" path
+    named := named.push (name, toJson hash)
   return Json.mkObj [
     ("fileCount", toJson paths.size),
     ("totalBytes", toJson total),
@@ -582,10 +591,44 @@ private def replayRestoredCorpus (context : RunContext) (harness : Harness)
     restored corpus inputs."
   return restored.size
 
+/-- Keep the path-sorted prefix of regular files in `directory` that fits
+both shared-corpus caps, and delete the remaining files. Returns the kept
+file count and total bytes. -/
+private def enforceSharedCorpusCaps (directory : FilePath) :
+    IO (Nat × Nat) := do
+  unless ← directory.pathExists do return (0, 0)
+  let paths ← regularFiles directory
+  let mut kept : Nat := 0
+  let mut total : Nat := 0
+  let mut dropping : Bool := false
+  for path in paths do
+    if dropping then
+      IO.FS.removeFile path
+    else
+      let size := (← IO.FS.readBinFile path).size
+      if kept < maxSharedCorpusFiles &&
+          total + size <= maxSharedCorpusBytes then
+        kept := kept + 1
+        total := total + size
+      else
+        dropping := true
+        IO.FS.removeFile path
+  return (kept, total)
+
+/-- Record promoted shared-corpus file count, byte total, and both caps. -/
+private def recordSharedCorpusSize (context : RunContext)
+    (fileCount totalBytes : Nat) : IO Unit := do
+  context.record "sharedCorpusFileCount" (toJson fileCount)
+  context.record "sharedCorpusBytes" (toJson totalBytes)
+  context.record "sharedCorpusBounded"
+    (toJson (fileCount <= maxSharedCorpusFiles &&
+      totalBytes <= maxSharedCorpusBytes))
+
 /-- Merge this run's retained units into the shared corpus with the current
-harness. -/
+harness, then keep a path-sorted prefix within both size caps. -/
 private def persistSharedCorpus (context : RunContext) (harness : Harness)
-    (limits : Array (String × Nat)) (shared runCorpus : FilePath) : IO Unit := do
+    (limits : Array (String × Nat)) (shared runCorpus : FilePath) :
+    IO Unit := do
   context.beginStage "Merging useful discoveries into the shared corpus"
   IO.FS.createDirAll shared
   let mergeDir := context.directory / "corpus-merge"
@@ -594,7 +637,9 @@ private def persistSharedCorpus (context : RunContext) (harness : Harness)
   let runFiles ← regularFiles runCorpus
   let sharedFiles ← regularFiles shared
   if runFiles.isEmpty && sharedFiles.isEmpty then
+    let (fileCount, totalBytes) ← enforceSharedCorpusCaps shared
     context.record "corpusPromoted" (toJson false)
+    recordSharedCorpusSize context fileCount totalBytes
     return ()
   let mut sources : Array String := #[]
   if !runFiles.isEmpty then sources := sources.push runCorpus.toString
@@ -611,18 +656,14 @@ private def persistSharedCorpus (context : RunContext) (harness : Harness)
   if ← shared.pathExists then IO.FS.rename shared previous
   IO.FS.rename mergeDir shared
   if ← previous.pathExists then IO.FS.removeDirAll previous
+  let (fileCount, totalBytes) ← enforceSharedCorpusCaps shared
   let identity ← corpusIdentity context.logs shared
-  let promoted ← regularFiles shared
-  let mut total := 0
-  for path in promoted do
-    total := total + (← IO.FS.readBinFile path).size
   context.record "corpusPromoted" (toJson true)
   context.record "sharedCorpusAfter" identity
-  context.record "sharedCorpusBounded"
-    (toJson (promoted.size <= maxSharedCorpusFiles &&
-      total <= maxSharedCorpusBytes))
+  recordSharedCorpusSize context fileCount totalBytes
   IO.FS.writeFile (context.directory / "corpus-shared.json") identity.pretty
-  announce s!"  Shared corpus now has {promoted.size} minimized inputs."
+  announce s!"  Shared corpus now has {fileCount} minimized inputs \
+    ({totalBytes} bytes)."
 
 /-- Run deterministic regressions, bounded mutation, and the detector control. -/
 private def runCampaign (context : RunContext) (harness : Harness)
@@ -638,7 +679,11 @@ private def runCampaign (context : RunContext) (harness : Harness)
   let restored ← replayRestoredCorpus context harness limits snapshot
   let executions ← runMutationCampaign context harness limits seeds corpus
   verifyMismatchDetector context harness limits seeds
-  persistSharedCorpus context harness limits shared corpus
+  if freshSeed then
+    context.record "corpusPromoted" (toJson false)
+    announce "  Fresh seed: did not write the shared corpus directory."
+  else
+    persistSharedCorpus context harness limits shared corpus
   return s!"No differences found in {executions} fuzz executions, \
     {regressions} regression inputs, and {restored} restored corpus inputs.\n\
     Mismatch detector checks passed."

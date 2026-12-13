@@ -47,9 +47,12 @@ Core's kernel build continues to target the host macOS version.
 
 Execution replays eight small inputs and three large boundaries, restores the
 shared mutation corpus unless `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED` is
-set, mutates with `campaign.toml`'s seed and limits, merges useful
-discoveries back into `.lake/conformance/corpus`, then checks the detector
-with a deliberately injected disagreement. An ordinary run must succeed; the
+set, mutates with `campaign.toml`'s seed and limits, then checks the detector
+with a deliberately injected disagreement. After a successful campaign that
+did not use a fresh seed, the harness merges useful discoveries back into
+`.lake/conformance/corpus` and keeps a path-sorted prefix of at most 256
+files and 1 MiB. `--fresh-seed` / `BTC_VERIFIED_FRESH_SEED=1` starts empty
+and does not write that shared directory. An ordinary run must succeed; the
 injected child must fail specifically on the changed verdict, save the
 complete input and both observations, and reproduce with injection enabled
 but not without it. An arbitrary crash cannot satisfy this negative control.
@@ -79,16 +82,20 @@ cap is a campaign budget, not a claim about valid transaction sizes. Fixed
 seeds and those size boundaries are regenerated for each run. They are not
 the mutation corpus: prior discoveries live in `.lake/conformance/corpus`
 and are restored unless `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED=1` starts
-empty. A missing shared corpus is the same explicit fallback.
+empty and does not write the shared directory. A missing shared directory
+is a restore fallback only.
 
 ## Mutation corpus
 
 Default campaigns copy `.lake/conformance/corpus` into the run directory,
 replay those files, then mutate from that copy. After a successful campaign
 the current harness merges and minimizes retained units back into the
-shared directory (`-merge=1`). The restored snapshot is hashed into
-`report.json` and copied under the run directory so later corpus edits do
-not rewrite that run's evidence.
+shared directory (`-merge=1`), then keeps a path-sorted prefix of at most
+256 files and 1 MiB. `--fresh-seed` or `BTC_VERIFIED_FRESH_SEED=1` starts
+empty and does not promote into that shared directory. A missing shared
+directory is a restore fallback only; it is not created by a fresh seed.
+The restored snapshot is hashed into `report.json` and copied under the
+run directory so later corpus edits do not rewrite that run's evidence.
 
 CI restores the shared corpus from the GitHub Actions cache, not from the
 seven-day diagnostic artifacts. `workflow_dispatch` can set `fresh_seed` to

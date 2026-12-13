@@ -341,7 +341,10 @@
             name = "«btc-verified»";
             packages = lakeGitPackages;
           }} lake-manifest.json
-          lake --offline build BtcVerified Tests Tests.AxiomAudit ModuleAudit Kernel KernelTests Fuzz tests module-audit
+          lake --offline build \
+            BtcVerified Tests Tests.AxiomAudit ModuleAudit Kernel \
+            KernelTests Fuzz tests module-audit \
+            kernel-conformance-harness
           runHook postBuild
         '';
         checkPhase = ''
@@ -377,17 +380,13 @@
         btc_verified = btcVerified;
       };
 
-      # Offline CI gates. These derivations use lean4pkg on PATH, never
-      # elan: the Nix sandbox has no network. Tests, AxiomAudit (lake
-      # Tests.AxiomAudit), tests, and module-audit are the existing
-      # btcVerified derivation, which already builds those Lake targets
-      # and runs lake test, lint, module-audit, and kernel-check.
+      # Offline CI gates: lean4pkg and btcVerified. These derivations
+      # use lean4pkg on PATH, never elan: the Nix sandbox has no
+      # network. btcVerified already builds the listed Lake targets
+      # (including kernel-conformance-harness) and runs lake test,
+      # lint, module-audit, and kernel-check in checkPhase.
       checks.${linuxSystem} = {
         inherit lean4pkg btcVerified;
-        Tests = btcVerified;
-        AxiomAudit = btcVerified;
-        tests = btcVerified;
-        "module-audit" = btcVerified;
       };
 
       devShells = forAllSystems (system:

@@ -454,12 +454,12 @@ def nistCavpSha256LongMsgHex : String :=
 
 /-! ## Header `sha256d` anchors
 
-  Double-SHA-256 of each header's 80-byte encoding against dest's well-known
+  Double-SHA-256 of each header's 80-byte encoding against the well-known
   display hashes. Display hex is the digest reversed; `sha256d` emits the
   raw digest bytes. The hashes are copied from fixtures already in this
   file: genesis (`genesisBlockHex`) and block 1 (`block1HeaderHex`). -/
 
--- Genesis header `sha256d`: dest display hash
+-- Genesis header `sha256d`: display hash
 -- `000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f`.
 #guard match hexBytes? genesisBlockHex >>= Codec.decode (α := Block) with
   | some (b, _) =>
@@ -468,7 +468,7 @@ def nistCavpSha256LongMsgHex : String :=
         "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
   | none => false
 
--- Block 1 header `sha256d`: dest display hash
+-- Block 1 header `sha256d`: display hash
 -- `00000000839a8e6886ab5951d76f411475428afc90947ee320161bbf18eb6048`.
 #guard match hexBytes? block1HeaderHex >>= Codec.decode (α := BlockHeader) with
   | some (h, rest) =>

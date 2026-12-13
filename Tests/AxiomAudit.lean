@@ -49,9 +49,10 @@ def isBvDecideCertificate (ax : Name) : Bool :=
     standard axioms named above.
   * **kernel:** the Lean kernel that accepts proof terms. Independent
     rechecking is a separate CI job, not this file.
-  * **native eval:** compiled evaluation of `Decidable` instances
-    (`decide +native` and similar) extends trust to the Lean compiler
-    and `@[implemented_by]` replacements.
+  * **native eval:** `bv_decide` certificates (the `_native.bv_decide.ax_*`
+    axioms accepted above) and compiled evaluation of `Decidable`
+    instances (`decide +native` and similar) extend trust to the Lean
+    compiler and `@[implemented_by]` replacements.
   * **C boundary:** the Lean runtime (C++), code generation, and any
     linked C, including `Kernel/`'s handwritten adapter. A native
     binary trusts that stack.
