@@ -84,11 +84,21 @@ so #38's ruleset mapping owns the explicit clock choice. `ScriptCheck.lean` is t
 script-validity parameter: no formal script model exists yet, so these
 premises take an abstract judgment over (all spent coins, input index,
 spending transaction) — wide in the coin list because taproot signature
-hashes commit to every spent output — with widening combinators (`ofCoinFree`,
-`ofPerInput`) so narrower judgments are stated at their natural scope. A
-zipper or other focus-by-construction API is deliberately deferred until the
-script model can determine the interface it actually needs; the current
-indexed interface is backed by a pointwise alignment theorem.
+hashes commit to every spent output. Ordinary legacy and BIP143 script
+checks still need the spent output's script; BIP143 also commits the spent
+amount. Core's script verifier always evaluates the spent `scriptPubKey`,
+and Core's signature-hash serializer writes `scriptCode` even when the
+hash omits the amount ([`VerifyScript` in pinned Core
+`src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L2012-L2040)
+and [`CTransactionSignatureSerializer` in pinned Core
+`src/script/interpreter.cpp`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/script/interpreter.cpp#L1263-L1322)
+(accessed: 2026-12-12)). `ofPerInput` widens those per-input coin reads.
+`ofCoinFree` widens coin-independent predicates only — test oracles
+and similar judgments that never inspect a spent coin — not ordinary
+script verification. A zipper or other focus-by-construction API
+is deliberately deferred until the script model can determine the interface
+it actually needs; the current indexed interface is backed by a pointwise
+alignment theorem.
 
 ## Transaction-local premises
 

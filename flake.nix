@@ -222,6 +222,7 @@
           lakeDir = ".lake";
         });
 
+      # Sandboxed Lake must not call elan (no network in the builder).
       lakeEnv = {
         HOME = "/build";
         ELAN_HOME = "/nonexistent";
@@ -273,7 +274,8 @@
         doCheck = false;
         enableParallelBuilding = true;
         cmakeFlags = [
-          "-GUnix Makefiles"
+          # CMake defaults to Unix Makefiles. Do not pass -GUnix Makefiles:
+          # the cmake setup hook word-splits it into -GUnix and Makefiles.
           "-DCMAKE_BUILD_TYPE=Release"
           "-DLEAN_EXTRA_CXX_FLAGS=-fPIC"
           "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
@@ -321,6 +323,7 @@
         inherit block481824Raw bitcoinkernelHeader;
         # stdenv.cc is required: lake run kernel-check compiles the C ABI
         # client with CC (lakefile.lean KernelBuild.authenticateHeader).
+        # From-source Lean/Lake on PATH. Do not add elan.
         nativeBuildInputs = [ lean4pkg ];
         buildInputs = [ pkgsLinux.stdenv.cc ];
         enableParallelBuilding = true;
@@ -372,6 +375,19 @@
       packages.${linuxSystem} = {
         lean4 = lean4pkg;
         btc_verified = btcVerified;
+      };
+
+      # Offline CI gates. These derivations use lean4pkg on PATH, never
+      # elan: the Nix sandbox has no network. Tests, AxiomAudit (lake
+      # Tests.AxiomAudit), tests, and module-audit are the existing
+      # btcVerified derivation, which already builds those Lake targets
+      # and runs lake test, lint, module-audit, and kernel-check.
+      checks.${linuxSystem} = {
+        inherit lean4pkg btcVerified;
+        Tests = btcVerified;
+        AxiomAudit = btcVerified;
+        tests = btcVerified;
+        "module-audit" = btcVerified;
       };
 
       devShells = forAllSystems (system:

@@ -5,9 +5,16 @@ The UTXO set and the uniform action a transaction performs on it — the
 rules themselves. `UtxoSet` is the finite map from `OutPoint` to `Coin`
 (Mathlib `Finmap` as the spec representation; efficiency is a later `Impl/`
 transport). A `Coin` is the `TxOut` plus its `Provenance` — creation height
-and coinbase-position flag, the metadata spend-time guards need and the
-spending transaction cannot carry; coinbase-ness is positional, so the block
-layer supplies the flag. `UtxoSet.apply` erases what a transaction spends and
+and coinbase flag, the metadata spend-time guards need and the spending
+transaction cannot carry. `Tx.Coinbase` classifies a transaction from its
+input shape (exactly one null-outpoint input), matching Core
+[`tx.IsCoinBase()`](https://github.com/bitcoin/bitcoin/blob/fc6923cec5b440b611700f6629d8c6a61c6f11bd/src/primitives/transaction.h#L341-L344).
+Placement (the first transaction in a block is the coinbase; no later
+transaction is one) is a valid-block check, not a property the provenance
+type invents. On a validated block a provenance flag populated from that
+position agrees with the classification; the guard-free `UtxoSet.apply`
+still takes the flag from the caller, so an arbitrary Boolean there is
+unconstrained. `UtxoSet.apply` erases what a transaction spends and
 inserts what it creates, keyed by txid and output index — one total,
 guard-free function for every transaction, coinbase included (its
 null-outpoint erase is vacuous), over `TxBody` because witnesses never touch

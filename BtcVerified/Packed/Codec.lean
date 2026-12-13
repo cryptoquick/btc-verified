@@ -267,8 +267,4 @@ instance instPackedCodecUInt64 : PackedCodec UInt64 :=
   PackedCodec.ofEquiv ⟨UInt64.toBitVec, UInt64.ofBitVec, fun _ => rfl, fun _ => rfl⟩
     (bitVecCodecLE 8) (packedBitVecLE 8)
 
-/-- The packed codec for numeric 256-bit fields, agreeing with
-`instCodecBitVec256`. -/
-instance instPackedCodecBitVec256 : PackedCodec (BitVec 256) := packedBitVecLE 32
-
 end BtcVerified.Packed

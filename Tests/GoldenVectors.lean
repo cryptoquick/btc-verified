@@ -398,9 +398,15 @@ def block1HeaderHex : String :=
 
 /-! ## SHA-256 known-answer vectors
 
-  The hash is concrete and computable, so it is checked the same way as the wire
-  format: against the published FIPS 180-4 and Bitcoin test vectors, evaluated at
-  build time. -/
+  The hash is concrete and computable, so it is checked the same way as the
+  wire format: against published FIPS 180-4 vectors, NIST CAVP short- and
+  long-message vectors, and real Bitcoin header `sha256d` anchors, evaluated
+  at build time. The CAVP hex is from `SHA256ShortMsg.rsp` and
+  `SHA256LongMsg.rsp` in the FIPS 180-4 byte-oriented zip linked from
+  [CAVP Secure Hashing](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing)
+  (accessed: 2026-12-12). This is computational known-answer evidence; it
+  does not use a cryptographic-security axiom. Block 481824 remains the
+  large merkle/`sha256d` fixture (`Tests/BlockFixtures.lean`). -/
 
 #guard some (Sha256.sha256 []) ==
   hexBytes? "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -416,6 +422,70 @@ def block1HeaderHex : String :=
   hexBytes? "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
 #guard some (Sha256.sha256 (List.replicate 64 0x61)) ==
   hexBytes? "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+
+-- NIST CAVP SHA-256 short message, Len = 8 bits, Msg = d3
+-- (`SHA256ShortMsg.rsp`; accessed: 2026-12-12).
+#guard some (Sha256.sha256 [0xd3]) ==
+  hexBytes? "28969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1"
+
+-- NIST CAVP SHA-256 short message, Len = 32 bits, Msg = 74ba2521
+-- (`SHA256ShortMsg.rsp`; accessed: 2026-12-12).
+#guard some (Sha256.sha256 [0x74, 0xba, 0x25, 0x21]) ==
+  hexBytes? "b16aa56be3880d18cd41e68384cf1ec8c17680c45a02b1575dc1518923ae8b0e"
+
+/-- NIST CAVP SHA-256 long message, Len = 1304 bits (163 bytes, three
+blocks). From `SHA256LongMsg.rsp` in the FIPS 180-4 byte-oriented CAVP zip
+linked from
+[CAVP Secure Hashing](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing)
+(accessed: 2026-12-12). -/
+def nistCavpSha256LongMsgHex : String :=
+  "451101250ec6f26652249d59dc974b7361d571a8101cdfd36aba3b5854d3ae08\
+   6b5fdd4597721b66e3c0dc5d8c606d9657d0e323283a5217d1f53f2f284f57b8\
+   5c8a61ac8924711f895c5ed90ef17745ed2d728abd22a5f7a13479a462d71b56\
+   c19a74a40b655c58edfe0a188ad2cf46cbf30524f65d423c837dd1ff2bf462ac\
+   4198007345bb44dbb7b1c861298cdf61982a833afc728fae1eda2f87aa2c9480\
+   858bec"
+
+#guard match hexBytes? nistCavpSha256LongMsgHex with
+  | some msg =>
+    some (Sha256.sha256 msg)
+      == hexBytes? "3c593aa539fdcdae516cdf2f15000f6634185c88f505b39775fb9ab137a10aa2"
+  | none => false
+
+/-! ## Header `sha256d` anchors
+
+  Double-SHA-256 of each header's 80-byte encoding against dest's well-known
+  display hashes. Display hex is the digest reversed; `sha256d` emits the
+  raw digest bytes. The hashes are copied from fixtures already in this
+  file: genesis (`genesisBlockHex`) and block 1 (`block1HeaderHex`). -/
+
+-- Genesis header `sha256d`: dest display hash
+-- `000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f`.
+#guard match hexBytes? genesisBlockHex >>= Codec.decode (α := Block) with
+  | some (b, _) =>
+    Sha256.sha256d (Codec.encode b.header)
+      == Hash256.bytes (hashOfDisplay
+        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
+  | none => false
+
+-- Block 1 header `sha256d`: dest display hash
+-- `00000000839a8e6886ab5951d76f411475428afc90947ee320161bbf18eb6048`.
+#guard match hexBytes? block1HeaderHex >>= Codec.decode (α := BlockHeader) with
+  | some (h, rest) =>
+    rest == []
+    && Sha256.sha256d (Codec.encode h)
+      == Hash256.bytes (hashOfDisplay
+        "00000000839a8e6886ab5951d76f411475428afc90947ee320161bbf18eb6048")
+  | none => false
+
+-- Wrong-endian negative control: the genesis display hex is not the raw
+-- `sha256d` digest. Digest byte order is SHA-256 emission order; display
+-- hex is that digest reversed.
+#guard match hexBytes? genesisBlockHex >>= Codec.decode (α := Block),
+    hexBytes? "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f" with
+  | some (b, _), some displayBytes =>
+    Sha256.sha256d (Codec.encode b.header) != displayBytes
+  | _, _ => false
 
 /-! ## Transaction ids
 
@@ -613,6 +683,62 @@ def block170Context : TxContext :=
 -- The SegWit arm of the stateless checker: the first SegWit spend is
 -- well-formed.
 #guard checksOut firstSegwitSpendHex fun tx => tx.isWellFormed
+
+/-! ## An outputless payment parses, then fails the output premise
+
+  The first payment with only its outputs removed. Output nonemptiness is a
+  transaction premise, not syntax: Bitcoin Core parses the empty output vector
+  and rejects the transaction afterwards, in `CheckTransaction`, as
+  `bad-txns-vout-empty` ([Bitcoin Core v28.0, `tx_check.cpp` lines
+  16–17](https://github.com/bitcoin/bitcoin/blob/v28.0/src/consensus/tx_check.cpp#L16-L17)).
+  So the decoder must accept these bytes. Every other premise still passes over
+  the funded set at block 170, and the guarded step rejects the transaction for
+  its missing outputs alone. Removing the outputs invalidates the payment's
+  `SIGHASH_ALL` signature; the always-true script judgment deliberately sets
+  script validity aside. Regression `#guard`s from starius (ProofOfKeags
+  PR #35).
+-/
+
+/-- The first Bitcoin payment's bytes with only its outputs removed: the output
+count `02` and both outputs become the count `00`. Version, input, and lock
+time are unchanged. -/
+def firstPaymentWithoutOutputsHex : String :=
+  "0100000001c997a5e56e104102fa209c6a852dd90660a20b2d9c352423edce25\
+   857fcd3704000000004847304402204e45e16932b8af514961a1d3a1a25fdf3f\
+   4f7732e9d624c6c61548ab5fb8cd410220181522ec8eca07de4860a4acdd1290\
+   9d831cc56cbbac4622082221a8768d1d0901ffffffff0000000000"
+
+-- The bytes decode completely and re-encode exactly, to the payment with only
+-- its outputs removed.
+#guard match hexBytes? firstBitcoinPaymentHex >>= Codec.decode (α := Tx) with
+  | some (.legacy body inputsNonempty, _) =>
+    checksOut firstPaymentWithoutOutputsHex fun tx =>
+      tx == .legacy { body with outputs := ⟨[], by simp⟩ } inputsNonempty
+  | _ => false
+
+-- Of the six transaction-local premises, only output nonemptiness fails.
+#guard match hexBytes? firstPaymentWithoutOutputsHex >>= Codec.decode (α := Tx) with
+  | some (tx, _) =>
+    decide tx.InputsNonempty
+    && !decide tx.OutputsNonempty
+    && decide tx.AllInputOutpointsDistinct
+    && decide tx.AllInputOutpointsNeNull
+    && decide tx.TotalOutputValueLeMaxMoney
+    && decide tx.StrippedSizeLeMaxStrippedTransactionSize
+    && !tx.isWellFormed
+  | none => false
+
+-- The contextual premises pass over the funded set: the matured 50 BTC coin
+-- covers zero outputs. The guarded non-coinbase transaction step still rejects.
+#guard match hexBytes? block9CoinbaseHex >>= Codec.decode (α := Tx),
+    hexBytes? firstPaymentWithoutOutputsHex >>= Codec.decode (α := Tx) with
+  | some (coinbase, _), some (tx, _) =>
+    let utxos : UtxoSet := UtxoSet.create ∅
+      (coinbase.body.creates.map fun entry => (entry.1, ⟨entry.2, ⟨9, true⟩⟩))
+    tx.isAdmissible (fun _ _ _ => true) utxos .blockTime block170Context
+    && (UtxoSet.applyChecked (fun _ _ _ => true) utxos .blockTime
+          block170Context tx).isNone
+  | _, _ => false
 
 /-! ## The witness commitment
 

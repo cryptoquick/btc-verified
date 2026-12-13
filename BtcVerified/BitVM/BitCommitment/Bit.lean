@@ -1,7 +1,8 @@
 /-!
   # The committed bit
 
-  The payload a BitVM bit commitment commits to: a single bit.
+  The payload this generic single-digest commitment commits to: a single
+  bit. This is not the BitVM paper's hash-pair commitment.
 -/
 
 namespace BtcVerified.BitVM.BitCommitment

@@ -2,9 +2,22 @@ import BtcVerified.BitVM.BitCommitment.Bit
 /-!
   # Openings and the commitment function
 
-  An opening reveals the bit and the nonce behind a commitment. The commitment
-  itself is a digest produced by hashing the bit with the nonce, and an opening
-  verifies when recomputing that digest reproduces the commitment.
+  An opening reveals the bit and the nonce behind a generic
+  single-digest commitment. The commitment is one digest of
+  `(bit, nonce)`, and an opening verifies when recomputing that digest
+  reproduces the commitment.
+
+  The BitVM paper, section 3, instead commits `(H(s0), H(s1))` and
+  checks a revealed preimage against one slot. Revealing both preimages
+  is punishment, not a collision of this `(bit, nonce)` hash. This
+  module does not model that pair.
+
+  Checked claims:
+
+  * `openings_with_distinct_bits_are_distinct`: different opened bits
+    imply different openings.
+  * `commitment_verifies_against_original_opening`: the opening used to
+    create a commitment verifies for that commitment.
 -/
 
 namespace BtcVerified.BitVM.BitCommitment
@@ -17,17 +30,17 @@ structure Opening (Nonce : Type) where
   nonce : Nonce
 
 /-- If two openings reveal different bits, then the openings themselves are
-different. This is the small structural fact that turns equivocation into a
-collision witness. -/
+different. This is the small structural fact that turns a single-digest
+equivocation into a collision witness. -/
 theorem openings_with_distinct_bits_are_distinct {Nonce : Type}
     (left right : Opening Nonce)
     (hdiff : left.bit ≠ right.bit) : left ≠ right := by
   exact mt (congrArg Opening.bit) hdiff
 
-/-- A commitment is just a digest value at this abstraction level. -/
+/-- A commitment is one digest value at this abstraction level. -/
 abbrev Commitment (Digest : Type) := Digest
 
-/-- Commits to a bit by hashing the bit together with a nonce. -/
+/-- Commits to a bit by hashing the bit together with a nonce to one digest. -/
 def commit
     (hash : Bit → Nonce → Digest)
     (bit : Bit)

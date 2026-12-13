@@ -33,6 +33,32 @@ lake exe module-audit                       # module discipline: one type per mo
   `Tests/AxiomAudit.lean` is what fails the build on `sorryAx` — keep headline
   theorems registered there.
 
+## Nix checks
+
+`flake.nix` is the first-class interface for the offline Lean package and
+the CI gates. `justfile` is strictly ergonomics: a thin wrapper over
+`flake.nix`. It must not accumulate complex instructions or
+documentation.
+
+Do not put bash scripts in the flake or in derivations. Never wrap Nix
+helper logic in `pkgs.writeShellApplication`. Checks use the flake's
+from-source `lean4pkg` Lake. Do not use `elan` inside those
+derivations: the Nix sandbox has no network, so `elan` cannot fetch a
+toolchain or Mathlib.
+
+The named gates are `lean4pkg`, `btcVerified`, `Tests`, `AxiomAudit`
+(`Tests.AxiomAudit`), `tests`, and `module-audit`.
+
+`just check` is optional sugar that runs `nix flake check` with this
+machine's Nix config. `just check-local` keeps builds on this machine.
+`just check-remote` evaluates locally (`--eval-store auto`) and builds
+every `checks.x86_64-linux` output on surmount-1. You do not need
+`just` if you invoke Nix yourself.
+
+GitHub `nix flake check --no-build` only evaluates the flake, including
+those checks. It does not build `lean4pkg`. GitHub's Lean build stays
+`lake-build` and `nix develop -c lake build`.
+
 ## Architecture
 
 Dependency order, bottom-up:

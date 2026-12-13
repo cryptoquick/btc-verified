@@ -2,9 +2,13 @@ import BtcVerified.BitVM.BitCommitment.Opening
 /-!
   # Collisions and collision resistance
 
-  A collision is two distinct openings that hash to the same commitment digest.
-  Collision resistance says no such witness exists — the abstract hypothesis the
-  binding of the commitment scheme will rest on.
+  A collision is two distinct openings that hash to the same commitment
+  digest. Collision resistance says no such witness exists: the abstract
+  hypothesis the binding of this single-digest scheme will rest on.
+
+  Collision resistance of this bundled hash does not stop a BitVM
+  prover from opening both bits of a hash-pair commitment: those two
+  openings check independent slots and need not collide.
 -/
 
 namespace BtcVerified.BitVM.BitCommitment

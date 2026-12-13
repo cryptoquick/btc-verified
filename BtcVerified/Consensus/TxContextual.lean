@@ -36,10 +36,17 @@ import BtcVerified.Consensus.ScriptCheck
 
   `creates_do_not_overwrite` is BIP30's content in current-state vocabulary: a
   transaction may not create an outpoint that *currently* holds an unspent
-  coin (recreating a fully-spent outpoint is legal — it happened before
-  BIP34). The two 2010 duplicate-coinbase blocks and Core's post-BIP34 skip
-  of this check are activation history ([Bitcoin Core v28.0, `validation.cpp`
-  lines 2495–2575](https://github.com/bitcoin/bitcoin/blob/v28.0/src/validation.cpp#L2495-L2575)),
+  coin. Ordinary BIP30 permits a duplicate when the earlier transaction has
+  no spendable outputs left, subject to other consensus rules
+  ([BIP30](https://github.com/bitcoin/bips/blob/master/bip-0030.mediawiki)).
+  Provably unspendable outputs such as `OP_RETURN` need not have been spent;
+  their exclusion from Core chainstate is the already-tracked pruning
+  difference in #96/#140. Blocks 91842 and 91880 are grandfathered overwrites
+  of unspent outputs, not the ordinary spent-duplicate case, and not
+  freshness hypotheses for the accounting equality. Those two exceptions and
+  Core's post-BIP34 skip of this check are activation history ([Bitcoin Core
+  v28.0, `validation.cpp` lines
+  2495–2575](https://github.com/bitcoin/bitcoin/blob/v28.0/src/validation.cpp#L2495-L2575)),
   owned by the ruleset mapping (#38/#39); the rule itself is height-free.
 
   Checked claims:
@@ -255,9 +262,13 @@ structure Tx.Admissible (scriptOk : ScriptCheck) (utxos : UtxoSet)
   4231–4239](https://github.com/bitcoin/bitcoin/blob/v28.0/src/validation.cpp#L4231-L4239)). -/
   lock_time_satisfied : tx.body.LockTimeSatisfied clock ctx
   /-- Creating this transaction's outputs does not overwrite any currently
-  unspent outpoint — BIP30's content; its historical carve-outs are the
-  activation layer's business (#38/#39; [Bitcoin Core v28.0, `validation.cpp`
-  lines 2495–2575](https://github.com/bitcoin/bitcoin/blob/v28.0/src/validation.cpp#L2495-L2575)). -/
+  unspent outpoint — ordinary BIP30, which permits a duplicate when the
+  earlier transaction has no spendable outputs left. Blocks 91842 and 91880
+  are grandfathered unspent overwrites, not this ordinary case, and not
+  freshness hypotheses for the accounting equality; their exceptional
+  treatment is the activation layer's business (#38/#39; [Bitcoin Core
+  v28.0, `validation.cpp` lines
+  2495–2575](https://github.com/bitcoin/bitcoin/blob/v28.0/src/validation.cpp#L2495-L2575)). -/
   creates_do_not_overwrite :
     ∀ o ∈ tx.body.creates.map Prod.fst, o ∉ utxos
   /-- Every input satisfies the script judgment against the coins the

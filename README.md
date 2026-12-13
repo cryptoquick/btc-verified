@@ -73,9 +73,11 @@ statement of what stands.
   every serializer, proved to compute exactly what the specification
   computes and measured at hundreds of times the spec decoder's speed on a
   real mainnet block.
-- [`BitVM/`](BtcVerified/BitVM/README.md) — An abstract model of BitVM's bit
-  commitments, with a proof that equivocating on a committed bit yields a
-  hash collision.
+- [`BitVM/`](BtcVerified/BitVM/README.md) — A generic single-digest
+  commitment of a bit with a nonce, with a proof that two valid openings
+  of that digest to different bits are a hash collision; this is not the
+  BitVM paper's hash-pair scheme, where revealing both preimages is
+  punishment rather than a collision.
 
 ## Roadmap
 
